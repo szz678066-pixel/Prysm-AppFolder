@@ -1,0 +1,10 @@
+Prysm Folder.exe
+PrysmDrop.dll
+PrysmTest.exe
+*.dll
+*.exe
+*.pdb
+*.log
+verify_*
+build_manifest.sha256
+.vs/
