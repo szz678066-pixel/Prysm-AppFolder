@@ -10,8 +10,8 @@ set "MD=%WINDIR%\System32\WinMetadata"
 call "%~dp0build.bat"
 if errorlevel 1 exit /b 1
 
-"%FW%\csc.exe" /nologo /target:winexe /optimize+ /codepage:65001 /out:"Prysm-Folder-Setup-v1.0.1.exe" /win32icon:"%~dp0assets\PrysmFolder.ico" /r:System.Windows.Forms.dll /r:System.Drawing.dll /resource:"%~dp0Prysm Folder.exe",Payload.PrysmFolderExe /resource:"%~dp0PrysmDrop.dll",Payload.PrysmDropDll "%~dp0installer\Installer.cs"
+"%FW%\csc.exe" /nologo /target:winexe /optimize+ /codepage:65001 /out:"Prysm-Folder-Setup-v1.0.2.exe" /win32icon:"%~dp0assets\PrysmFolder.ico" /r:System.Windows.Forms.dll /r:System.Drawing.dll /resource:"%~dp0Prysm Folder.exe",Payload.PrysmFolderExe /resource:"%~dp0PrysmDrop.dll",Payload.PrysmDropDll "%~dp0installer\Installer.cs"
 if errorlevel 1 exit /b 1
 
-echo Built "%~dp0Prysm-Folder-Setup-v1.0.1.exe"
+echo Built "%~dp0Prysm-Folder-Setup-v1.0.2.exe"
 exit /b 0

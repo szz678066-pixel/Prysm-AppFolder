@@ -1727,7 +1727,7 @@ static class Settings
 static class Updater
 {
     public const string Repo = "Peteboii/Prysm-Folder";
-    public static readonly Version Current = new Version(1, 0, 1);
+    public static readonly Version Current = new Version(1, 0, 2);
     public static string CurrentText { get { return Current.ToString(3); } }
 
     public class Release { public Version Version; public string ExeUrl; }
@@ -2276,7 +2276,7 @@ static class Theme
     // What every control paints its background with.
     public static Color Bg { get { return Glass ? Key : Panel; } }
     // Acrylic tint, as AABBGGRR: the Prism panel colour at ~60% over the blur.
-    public static int GlassTint { get { return Light ? unchecked((int)0x5AF2F3F5) : unchecked((int)0x9C222020); } }
+    public static int GlassTint { get { return Light ? unchecked((int)0x52F5F5F8) : unchecked((int)0x90202024); } }
 
     public static float FontScale = 1f;   // >1 only when drawing the README pictures at 2x
 
@@ -2298,7 +2298,7 @@ static class Theme
     public static bool Sharp;          // tighter corners (see Settings.SharpCorners)
 
     // A corner radius (in Prism's "rounded" size), made tighter when Sharper corners is on.
-    public static float Radius(float rounded) { return Sharp ? Math.Max(4f, rounded / 3f) : rounded; }
+    public static float Radius(float rounded) { return Sharp ? Math.Max(2f, rounded * 0.11f) : rounded; }
 
     public static void Apply(bool light, bool glass)
     {
@@ -3027,7 +3027,8 @@ class FolderForm : Form, IGlassHost, IDecoHost
         }
         catch { }
     }
-    const int Cols = 8, MaxRows = 3;
+    const int MaxRows = 3;
+    int Cols { get { return Theme.Grid3 ? 3 : 2; } }
 
     readonly string id, cfgPath, dataDir;
     string filePath;   // set when this folder is a .appfolder file (e.g. on the Desktop)
@@ -3112,6 +3113,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
         slideTimer.Tick += (s, e) => SlideTick();
         directTimer.Tick += (s, e) => PollDirectDrag();
 
+        view.BackColor = BackColor;
         grid.BackColor = BackColor;
         grid.AllowDrop = true;
         grid.AutoScroll = false;   // no native bar: the wheel moves the tiles themselves
@@ -3212,6 +3214,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
             Region = RoundRegion();
         }
         else TransparencyKey = Theme.Key;
+        if (view != null) view.BackColor = BackColor;
         if (grid != null) grid.BackColor = BackColor;
         CloseBackdrop();
         backdrop = new GlassBackdrop(this, 24);
@@ -5029,7 +5032,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
         try
         {
             newGrid.SuspendLayout();
-            int createCount = n > 64 ? Math.Min(n, (MaxRows + 3) * Cols) : n;
+            int createCount = n > 64 ? Math.Min(n, 48) : n;
             for (int i = 0; i < createCount; i++)
             {
                 var t = new Tile { Item = i < items.Count ? items[i] : null, Font = Font, Size = new Size(TileW, TileH) };
@@ -5899,6 +5902,8 @@ class FolderForm : Form, IGlassHost, IDecoHost
         Settings.SharpCorners = sharp;
         Reopen();
     }
+
+    public void ReopenFromSettings() { Reopen(); }
 
     void Reopen()
     {
@@ -8184,7 +8189,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
     [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
     Region RoundRegion()
     {
-        IntPtr h = Native.CreateRoundRectRgn(0, 0, Width + 1, Height + 1, Px(20), Px(20));
+        IntPtr h = Native.CreateRoundRectRgn(0, 0, Width + 1, Height + 1, Px(Theme.Sharp ? 3f : 20f), Px(Theme.Sharp ? 3f : 20f));
         try { return System.Drawing.Region.FromHrgn(h); } finally { DeleteObject(h); }
     }
 
@@ -8201,7 +8206,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        int round = 2; // DWMWCP_ROUND (Windows 11)
+        int round = Theme.Sharp ? 1 : 2; // DWMWCP_DONOTROUND vs DWMWCP_ROUND
         bool ok = false;
         try { ok = Native.DwmSetWindowAttribute(Handle, 33, ref round, 4) == 0; } catch { }
         if (!ok) Region = RoundRegion();
@@ -8475,9 +8480,17 @@ class FolderForm : Form, IGlassHost, IDecoHost
     // into the see-through colour, which is close to the glass behind, so it stays crisp there too.
     public static void DrawLabel(Graphics g, string text, Font font, Rectangle r, Color color, bool center)
     {
-        TextRenderer.DrawText(g, text, font, r, color, Theme.Bg, (center ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left | TextFormatFlags.SingleLine) |
-            TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding |
-            (center ? 0 : TextFormatFlags.VerticalCenter));
+        var oldHint = g.TextRenderingHint;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        using (var b = new SolidBrush(color))
+        using (var sf = new StringFormat(StringFormatFlags.NoWrap))
+        {
+            sf.Alignment = center ? StringAlignment.Center : StringAlignment.Near;
+            sf.LineAlignment = StringAlignment.Center;
+            sf.Trimming = StringTrimming.EllipsisCharacter;
+            g.DrawString(text, font, b, (RectangleF)r, sf);
+        }
+        g.TextRenderingHint = oldHint;
     }
 
     // centred ClearType text (pills, buttons)
@@ -8621,7 +8634,7 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
             glass.Owner = owner;      // keep the stacking: folder < glass < card
             Owner = glass;
         }
-        int round = glass != null && glass.Rounded ? 1 : 2, rim = glass != null && glass.Rounded ? unchecked((int)0xFFFFFFFE) : Theme.ToBgr(Theme.Rim);
+        int round = Theme.Sharp ? 1 : 2, rim = glass != null && glass.Rounded ? unchecked((int)0xFFFFFFFE) : Theme.ToBgr(Theme.Rim);
         int dark = Theme.Light ? 0 : 1, off = 1;
         try
         {
@@ -8721,9 +8734,9 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
                 if (grid3 == Theme.Grid3) return;
                 Settings.IconGrid3 = grid3;
                 Theme.Grid3 = grid3;
-                Invalidate();
-                Update();
                 FolderForm.RefreshAllIcons();   // redraw every folder's Desktop icon with the new grid
+                Close();
+                folder.ReopenFromSettings();
                 break;
             case 5: if (Theme.Sharp) { Close(); folder.SetCorners(false); } break;
             case 6: if (!Theme.Sharp) { Close(); folder.SetCorners(true); } break;
@@ -8770,7 +8783,7 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
         SegmentText(g, segSolid, "纯色", !Theme.Glass);
 
         // Desktop icon:  [ 2 × 2 | 3 × 3 ]   (3 × 3 kicks in once a folder has more than 4 apps)
-        FolderForm.DrawLabel(g, "桌面图标（超过 4 个应用时）", small, new Rectangle(pad, seg2.Y - Px(26), Width - 2 * pad, Px(20)), Theme.Dim, false);
+        FolderForm.DrawLabel(g, "排版列数（2 列 / 3 列，同步桌面图标）", small, new Rectangle(pad, seg2.Y - Px(26), Width - 2 * pad, Px(20)), Theme.Dim, false);
         SegmentText(g, seg2, "2 × 2", !Theme.Grid3);
         SegmentText(g, seg3, "3 × 3", Theme.Grid3);
 
@@ -9407,7 +9420,7 @@ class GlassBackdrop : Form
         Bounds = host.Bounds;
         AllowDrop = true;
         Text = host.Text;
-        Rounded = !Settings.SafeRender && UseComposition();
+        Rounded = false; // G161: force system Acrylic path (UseAcrylic) so real windows behind blur through; window Region provides corner shape.
         Activated += (s, e) => { if (!Host.IsDisposed) Host.Activate(); };
         MouseDown += (s, e) => { if (!Host.IsDisposed && glassHost != null) glassHost.GlassMouseDown(e); };
         MouseUp += (s, e) => { if (!Host.IsDisposed && glassHost != null) glassHost.GlassMouseUp(e); };
@@ -9617,7 +9630,7 @@ class GlassBackdrop : Form
                 Native.DwmSetWindowAttribute(Handle, 2, ref noFrame, 4);        // no frame/shadow of its own
                 Native.DwmSetWindowAttribute(Handle, 17, ref hostBackdrop, 4);  // DWMWA_USE_HOSTBACKDROPBRUSH
             }
-            else { int round = 2; Native.DwmSetWindowAttribute(Handle, 33, ref round, 4); }
+            else { int round = Theme.Sharp ? 1 : 2; Native.DwmSetWindowAttribute(Handle, 33, ref round, 4); }
         }
         catch { }
         if (Rounded && BuildLayers()) return;
