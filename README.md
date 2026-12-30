@@ -23,6 +23,15 @@ assets/PrysmFolder.ico  程序图标
 tests/                COM 拖放接口只读测试（绝不调用 Drop、绝不移动真实文件）
 ```
 
+## 下载安装（免编译）
+
+直接到 [Releases](https://github.com/szz678066-pixel/Prysm-AppFolder/releases/latest) 下载 **`Prysm-Folder-Setup-v1.0.0.exe`** 双击运行即可（安装到当前用户目录，无需管理员权限，也不受 PowerShell 执行策略限制）。也可以下载 ZIP 包运行其中的 `install.ps1`。
+
+静默安装（可用于脚本部署）：
+```
+Prysm-Folder-Setup-v1.0.0.exe --silent
+```
+
 ## 从源码构建
 
 环境要求：**Windows 10 / 11**（自带 .NET Framework 4.8，无需安装 Visual Studio）。
@@ -36,6 +45,13 @@ build.bat
 编译产物：
 - `Prysm Folder.exe` — 主程序（GUI 程序，支持 `--watch` 常驻悬停守护、`--install` 注册 COM 拖放处理、`--uninstall` 卸载注册）
 - `PrysmDrop.dll` — 资源管理器拖放 COM 处理模块
+
+### 构建单文件安装包
+
+```bat
+build-installer.bat
+```
+生成 `Prysm-Folder-Setup-v1.0.0.exe`（源码位于 `installer/Installer.cs`，内嵌刚编译出的主程序与拖放 DLL）。
 
 ## 安装与卸载
 
