@@ -511,6 +511,27 @@ public class BasketDropTarget : IDropTarget, IPersistFile
     // "initial-wait" throws after Process.Start succeeded but before the first WaitForExit call.
     internal static string WaitForExitFaultForTest = string.Empty;
 
+    // G161: child exited right at timeout can close .NET's cached process handle so Kill() throws
+    // "Access is denied" even though the child is already dead. Verify actual exit via WaitHandle/PID.
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateProcess(IntPtr h, uint code);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+
+    static bool ChildAlreadyExited(Process child)
+    {
+        try { if (child.HasExited) return true; } catch { }
+        return false;
+    }
+
+    static void ForceTerminateByPid(int pid)
+    {
+        // PROCESS_TERMINATE (0x0001)
+        IntPtr h = OpenProcess(0x0001, false, pid);
+        if (h == IntPtr.Zero) return;
+        try { TerminateProcess(h, 2); } catch { }
+        finally { try { CloseHandle(h); } catch { } }
+    }
+
     static ChildRunResult RunChild(string exe, string arguments, int timeoutMs, int batch, string opId)
     {
         Process child = null;
@@ -543,6 +564,7 @@ public class BasketDropTarget : IDropTarget, IPersistFile
             }
             catch { }
             Log("comdrop: started batch=" + batch + " pid=" + pid);
+            var callWatch = System.Diagnostics.Stopwatch.StartNew();
             if (WaitForExitFaultForTest == "initial-wait")
                 throw new InvalidOperationException("injected initial WaitForExit failure");
             if (!child.WaitForExit(timeoutMs))
@@ -552,15 +574,30 @@ public class BasketDropTarget : IDropTarget, IPersistFile
                 {
                     if (TimeoutKillFaultForTest == "kill-failure")
                         throw new InvalidOperationException("injected timeout Kill failure");
-                    child.Kill();
+                    bool exitedBeforeKill = ChildAlreadyExited(child);
+                    if (!exitedBeforeKill)
+                    {
+                        try { child.Kill(); }
+                        catch (Exception killErr)
+                        {
+                            // Process may have just exited (Process handle closed -> Win32 ERROR_ACCESS_DENIED),
+                            // or .NET refused on a closing handle: retry via fresh kernel handle, then re-check.
+                            int errCode = (killErr as System.ComponentModel.Win32Exception) != null
+                                ? ((System.ComponentModel.Win32Exception)killErr).NativeErrorCode : -1;
+                            Log("comdrop: child.Kill failed pid=" + pid + " hr=0x" + killErr.HResult.ToString("X") + " win32=" + errCode + " msg=" + killErr.Message);
+                            if (pid > 0) ForceTerminateByPid(pid);
+                        }
+                    }
                     bool reaped = TimeoutKillFaultForTest == "reap-timeout"
-                        ? false : child.WaitForExit(5000);
+                        ? false : (child.WaitForExit(5000) || ChildAlreadyExited(child));
                     if (reaped) exitConfirmed = true;
                     Log("comdrop: timeout kill batch=" + batch + " pid=" + pid + " reaped=" + reaped);
                     if (!reaped) return ChildRunResult.Uncertain;
                 }
                 catch (Exception killEx)
                 {
+                    bool exitedNow = ChildAlreadyExited(child);
+                    if (exitedNow) exitConfirmed = true;
                     Log("comdrop: timeout kill " + (exitConfirmed ? "failed" : "uncertain") + " batch=" + batch + " pid=" + pid + " " + killEx.GetType().Name + " " + killEx.Message);
                     return exitConfirmed ? ChildRunResult.Failed : ChildRunResult.Uncertain;
                 }
@@ -568,8 +605,10 @@ public class BasketDropTarget : IDropTarget, IPersistFile
             }
             exitConfirmed = true;
             int exitCode = child.ExitCode;
-            Log("comdrop: exited batch=" + batch + " pid=" + pid + " code=" + exitCode);
-            return exitCode == 0 ? ChildRunResult.Succeeded : ChildRunResult.Failed;
+            // G161: if child exited right after WaitForExit deadline boundary, honor the budget strictly.
+            bool exitedLate = callWatch.ElapsedMilliseconds > timeoutMs;
+            Log("comdrop: exited batch=" + batch + " pid=" + pid + " code=" + exitCode + " ms=" + callWatch.ElapsedMilliseconds + " budgetMs=" + timeoutMs);
+            return (exitCode == 0 && !exitedLate) ? ChildRunResult.Succeeded : ChildRunResult.Failed;
         }
         catch (Exception ex)
         {
@@ -864,7 +903,12 @@ public class BasketDropTarget : IDropTarget, IPersistFile
                 }
                 first = next;
             }
-            succeeded = batch > 0 && first >= files.Count;
+            // G161: never report success past the drop-wide deadline even if the last child
+            // exited 0 after overrun (Process.WaitForExit can return slightly late on exit races).
+            bool withinDeadline = timer.ElapsedMilliseconds <= timeoutMs;
+            if (first >= files.Count && !withinDeadline)
+                Log("comdrop: total deadline exceeded at finish elapsedMs=" + timer.ElapsedMilliseconds + " timeoutMs=" + timeoutMs);
+            succeeded = batch > 0 && first >= files.Count && withinDeadline;
         }
         catch (Exception ex)
         {

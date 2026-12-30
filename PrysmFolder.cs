@@ -1727,7 +1727,7 @@ static class Settings
 static class Updater
 {
     public const string Repo = "Peteboii/Prysm-Folder";
-    public static readonly Version Current = new Version(1, 3, 3);
+    public static readonly Version Current = new Version(1, 0, 1);
     public static string CurrentText { get { return Current.ToString(3); } }
 
     public class Release { public Version Version; public string ExeUrl; }
@@ -7865,11 +7865,11 @@ class FolderForm : Form, IGlassHost, IDecoHost
             using (var p = Rounded(box, size * (Theme.Sharp ? 0.10f : 0.22f)))
             {
                 Color panel = Theme.Light ? Color.FromArgb(0xf3, 0xf3, 0xf5) : Theme.Glass ? Color.FromArgb(0x14, 0x14, 0x16) : Color.FromArgb(0x20, 0x20, 0x22);
-                int body = Theme.Glass ? (Theme.Light ? 150 : 135) : 250;
+                int body = Theme.Glass ? (Theme.Light ? 72 : 78) : 255;
                 using (var b = new SolidBrush(Color.FromArgb(body, panel))) g.FillPath(b, p);
                 g.SetClip(p);
                 // Prism's sheen: a breath of white, brighter at the top
-                int top = Theme.Light ? (Theme.Glass ? 120 : 70) : (Theme.Glass ? 46 : 20), bottom = Theme.Light ? 20 : (Theme.Glass ? 10 : 4);
+                int top = Theme.Light ? (Theme.Glass ? 42 : 40) : (Theme.Glass ? 30 : 16), bottom = Theme.Light ? (Theme.Glass ? 8 : 12) : 6;
                 using (var sheen = new LinearGradientBrush(box, Color.FromArgb(top, 255, 255, 255), Color.FromArgb(bottom, 255, 255, 255), 90f))
                     g.FillRectangle(sheen, box);
                 g.ResetClip();
@@ -8589,22 +8589,22 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
         ClientSize = new Size(Px(292), Px(410 + RowsShift));
         int pad = Px(14);
-        hoverRow = new Rectangle(pad - Px(6), Px(46), ClientSize.Width - 2 * pad + Px(12), Px(48));
+        hoverRow = new Rectangle(pad - Px(6), Px(44), ClientSize.Width - 2 * pad + Px(12), Px(48));
         toggleRect = new Rectangle(ClientSize.Width - pad - Px(40), hoverRow.Y + (hoverRow.Height - Px(20)) / 2, Px(40), Px(20));
-        animRow = new Rectangle(hoverRow.X, hoverRow.Bottom + Px(2), hoverRow.Width, hoverRow.Height);
+        animRow = new Rectangle(hoverRow.X, hoverRow.Bottom, hoverRow.Width, hoverRow.Height);
         animToggle = new Rectangle(toggleRect.X, animRow.Y + (animRow.Height - Px(20)) / 2, Px(40), Px(20));
-        int D = RowsShift;
-        int segY = Px(130 + D), segH = Px(36), half = (ClientSize.Width - 2 * pad) / 2;
+        int segY = animRow.Bottom + Px(32), segH = Px(34), half = (ClientSize.Width - 2 * pad) / 2;
         segGlass = new Rectangle(pad, segY, half, segH);
         segSolid = new Rectangle(pad + half, segY, ClientSize.Width - 2 * pad - half, segH);
-        int gridY = Px(210 + D);
+        int gridY = segY + segH + Px(40);
         seg2 = new Rectangle(pad, gridY, half, segH);
         seg3 = new Rectangle(pad + half, gridY, ClientSize.Width - 2 * pad - half, segH);
-        int cornerY = Px(290 + D);
+        int cornerY = gridY + segH + Px(40);
         segRound = new Rectangle(pad, cornerY, half, segH);
         segSharp = new Rectangle(pad + half, cornerY, ClientSize.Width - 2 * pad - half, segH);
-        int bw = Px(104);
-        updBtn = new Rectangle(ClientSize.Width - pad - bw, Px(358 + D), bw, Px(32));
+        int bw = Px(96);
+        updBtn = new Rectangle(ClientSize.Width - pad - bw, cornerY + segH + Px(42), bw, Px(32));
+        ClientSize = new Size(Px(328), Px(454));
         Cursor = Cursors.Hand;
     }
 
@@ -8765,23 +8765,23 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
 
         int D = RowsShift;
         // Look:  [ See-through | Solid ]
-        FolderForm.DrawLabel(g, "外观", small, new Rectangle(pad, Px(104 + D), Width - 2 * pad, Px(20)), Theme.Dim, false);
+        FolderForm.DrawLabel(g, "外观", small, new Rectangle(pad, segGlass.Y - Px(26), Width - 2 * pad, Px(20)), Theme.Dim, false);
         SegmentText(g, segGlass, "透明", Theme.Glass);
         SegmentText(g, segSolid, "纯色", !Theme.Glass);
 
         // Desktop icon:  [ 2 × 2 | 3 × 3 ]   (3 × 3 kicks in once a folder has more than 4 apps)
-        FolderForm.DrawLabel(g, "桌面图标（超过 4 个应用时）", small, new Rectangle(pad, Px(184 + D), Width - 2 * pad, Px(20)), Theme.Dim, false);
+        FolderForm.DrawLabel(g, "桌面图标（超过 4 个应用时）", small, new Rectangle(pad, seg2.Y - Px(26), Width - 2 * pad, Px(20)), Theme.Dim, false);
         SegmentText(g, seg2, "2 × 2", !Theme.Grid3);
         SegmentText(g, seg3, "3 × 3", Theme.Grid3);
 
         // Corners:  [ Rounded | Sharper ]
-        FolderForm.DrawLabel(g, "圆角", small, new Rectangle(pad, Px(264 + D), Width - 2 * pad, Px(20)), Theme.Dim, false);
+        FolderForm.DrawLabel(g, "圆角", small, new Rectangle(pad, segRound.Y - Px(26), Width - 2 * pad, Px(20)), Theme.Dim, false);
         SegmentText(g, segRound, "圆润", !Theme.Sharp);
         SegmentText(g, segSharp, "更锐利", Theme.Sharp);
 
         // Updates:  Version 1.3.0 / status        [ Check | Update ]
-        FolderForm.DrawLabel(g, "更新", small, new Rectangle(pad, Px(336 + D), Width - 2 * pad, Px(20)), Theme.Dim, false);
-        FolderForm.DrawLabel(g, "版本 " + Updater.CurrentText, font, new Rectangle(pad, updBtn.Y - Px(2), updBtn.Left - pad - Px(8), Px(20)), Theme.Fg, false);
+        FolderForm.DrawLabel(g, "更新", small, new Rectangle(pad, updBtn.Y - Px(26), Width - 2 * pad, Px(20)), Theme.Dim, false);
+        FolderForm.DrawLabel(g, "版本 " + Updater.CurrentText + " 开源版", font, new Rectangle(pad, updBtn.Y - Px(2), updBtn.Left - pad - Px(8), Px(20)), Theme.Fg, false);
         FolderForm.DrawLabel(g, UpdateStatus(), small, new Rectangle(pad, updBtn.Y + Px(17), updBtn.Left - pad - Px(4), Px(18)),
                              upd == Upd.Available ? Theme.Accent : upd == Upd.Failed ? Color.FromArgb(0xff, 0x8a, 0x8a) : Theme.Dim, false);
         if (upd == Upd.Available) FolderForm.TextOnColor(g, UpdateButtonText(), font, updBtn, Color.Black, hot == 7 ? ControlPaint.Light(Theme.Accent, .25f) : Theme.Accent);
@@ -8823,12 +8823,12 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
         switch (upd)
         {
             case Upd.Checking: return "正在检查更新…";
-            case Upd.UpToDate: return "此版本已关闭更新";
+            case Upd.UpToDate: return "开源版 · 更新已关闭";
             case Upd.Available: return "版本 " + Settings.LatestVersion + " 可用";
             case Upd.Downloading: return "正在下载… " + updPct + "%";
             case Upd.Installing: return "正在安装 — Prysm Folder 将重启";
             case Upd.Failed: return "现在无法检查";
-            default: return "此版本已关闭更新";
+            default: return "开源版 · 更新已关闭";
         }
     }
 
@@ -9658,13 +9658,13 @@ class GlassBackdrop : Form
             AddShapes(c);
             // 2. Prism's panel tint (Liquid Glass: the panel thinned right down over the blur)
             Color panel = Theme.Light ? Color.FromArgb(0xf3, 0xf3, 0xf5) : Color.FromArgb(0x14, 0x14, 0x16);
-            AddShapeFill(c.CreateColorBrush(C(panel, Theme.Light ? 0.32 : 0.28)));
+            AddShapeFill(c.CreateColorBrush(C(panel, Theme.Light ? 0.13 : 0.14)));
             // 3. the sheen: a breath of white, brighter at the top (Prism's linear-gradient)
             var sheen = c.CreateLinearGradientBrush();
             sheen.MappingMode = Windows.UI.Composition.CompositionMappingMode.Relative;
             sheen.StartPoint = new System.Numerics.Vector2(0, 0);
             sheen.EndPoint = new System.Numerics.Vector2(0, 1);
-            double a0 = Theme.Light ? .30 : .07, a1 = Theme.Light ? .18 : .035, a2 = Theme.Light ? .22 : .05;
+            double a0 = Theme.Light ? .14 : .05, a1 = Theme.Light ? .08 : .025, a2 = Theme.Light ? .10 : .035;
             sheen.ColorStops.Add(c.CreateColorGradientStop(0f, C(Color.White, a0)));
             sheen.ColorStops.Add(c.CreateColorGradientStop(.6f, C(Color.White, a1)));
             sheen.ColorStops.Add(c.CreateColorGradientStop(1f, C(Color.White, a2)));
