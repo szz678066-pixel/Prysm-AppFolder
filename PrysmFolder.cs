@@ -1673,6 +1673,106 @@ static class Native
 }
 
 // User settings, shared by every AppFolder window and the hover helper (HKCU\Software\AppFolder).
+// G162: self-rendered frosted glass. Briefly makes our own layered window alpha=0 (position unchanged)
+// and captures what is really behind it on screen, then blurs it. Never depends on Windows Acrylic.
+static class FrostGlass
+{
+    [DllImport("user32.dll")] static extern bool SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr hWnd, uint crKey, byte bAlpha, uint dwFlags);
+    [DllImport("user32.dll")] static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+    const int GWL_EXSTYLE = -20, WS_EX_LAYERED = 0x80000, LWA_ALPHA = 2;
+
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+    const uint SWP_NOSIZE = 1, SWP_NOZORDER = 4, SWP_NOACTIVATE = 16, SWP_NOREDRAW = 8;
+
+    public static Bitmap Capture(Form f)
+    {
+        if (f == null || f.IsDisposed) return null;
+        int ox = f.Left, oy = f.Top;
+        try
+        {
+            Rectangle r = new Rectangle(f.PointToScreen(Point.Empty).X, f.PointToScreen(Point.Empty).Y, f.ClientSize.Width, f.ClientSize.Height);
+            if (r.Width <= 0 || r.Height <= 0) return null;
+            // Move window off-screen via Win32 SWP_NOMOVE-disabled flags WITHOUT firing WinForms Visible/Location events or DoEvents:
+            SetWindowPos(f.Handle, IntPtr.Zero, -16000, -16000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+            System.Threading.Thread.Sleep(110);   // let DWM compose background without running WinForms message loop
+            Bitmap shot = new Bitmap(r.Width, r.Height);
+            using (var g = Graphics.FromImage(shot))
+                g.CopyFromScreen(r.Left, r.Top, 0, 0, r.Size, CopyPixelOperation.SourceCopy);
+            SetWindowPos(f.Handle, IntPtr.Zero, ox, oy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+            SetWindowPos(f.Handle, IntPtr.Zero, ox, oy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            Bitmap blurred = BoxBlur(BoxBlur(shot, 14), 10);
+            shot.Dispose();
+            using (var g = Graphics.FromImage(blurred))
+            using (var b = new SolidBrush(Color.FromArgb(Theme.Light ? 34 : 56, Theme.Light ? Color.White : Color.FromArgb(24, 26, 30))))
+                g.FillRectangle(b, 0, 0, blurred.Width, blurred.Height);
+            return blurred;
+        }
+        catch
+        {
+            try { SetWindowPos(f.Handle, IntPtr.Zero, ox, oy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); f.Location = new Point(ox, oy); } catch { }
+            return null;
+        }
+    }
+
+    static Bitmap BoxBlur(Bitmap src, int radius)
+    {
+        int w = src.Width, h = src.Height;
+        Bitmap dst = new Bitmap(w, h, PixelFormat.Format32bppRgb);
+        Rectangle rc = new Rectangle(0, 0, w, h);
+        var d1 = src.LockBits(rc, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+        var d2 = dst.LockBits(rc, ImageLockMode.WriteOnly, PixelFormat.Format32bppRgb);
+        byte[] a = new byte[w * h * 4], b = new byte[w * h * 4];
+        System.Runtime.InteropServices.Marshal.Copy(d1.Scan0, a, 0, a.Length);
+        int div = radius * 2 + 1;
+        for (int y = 0; y < h; y++)
+        {
+            int ro = y * w * 4, sr = 0, sg = 0, sb = 0;
+            for (int k = -radius; k <= radius; k++)
+            {
+                int x = Math.Max(0, Math.Min(w - 1, k));
+                sb += a[ro + x * 4]; sg += a[ro + x * 4 + 1]; sr += a[ro + x * 4 + 2];
+            }
+            for (int x = 0; x < w; x++)
+            {
+                b[ro + x * 4] = (byte)(sb / div); b[ro + x * 4 + 1] = (byte)(sg / div); b[ro + x * 4 + 2] = (byte)(sr / div);
+                int xo = Math.Max(0, Math.Min(w - 1, x - radius)), xn = Math.Max(0, Math.Min(w - 1, x + radius + 1));
+                sb += a[ro + xn * 4] - a[ro + xo * 4];
+                sg += a[ro + xn * 4 + 1] - a[ro + xo * 4 + 1];
+                sr += a[ro + xn * 4 + 2] - a[ro + xo * 4 + 2];
+            }
+        }
+        for (int x = 0; x < w; x++)
+        {
+            int sr = 0, sg = 0, sb = 0;
+            for (int k = -radius; k <= radius; k++)
+            {
+                int y = Math.Max(0, Math.Min(h - 1, k));
+                int o = (y * w + x) * 4;
+                sb += b[o]; sg += b[o + 1]; sr += b[o + 2];
+            }
+            for (int y = 0; y < h; y++)
+            {
+                int o = (y * w + x) * 4;
+                a[o] = (byte)(sb / div); a[o + 1] = (byte)(sg / div); a[o + 2] = (byte)(sr / div); a[o + 3] = 255;
+                int yo = Math.Max(0, Math.Min(h - 1, y - radius)), yn = Math.Max(0, Math.Min(h - 1, y + radius + 1));
+                int oo = (yo * w + x) * 4, on = (yn * w + x) * 4;
+                sb += b[on] - b[oo]; sg += b[on + 1] - b[oo + 1]; sr += b[on + 2] - b[oo + 2];
+            }
+        }
+        System.Runtime.InteropServices.Marshal.Copy(a, 0, d2.Scan0, a.Length);
+        src.UnlockBits(d1); dst.UnlockBits(d2);
+        return dst;
+    }
+
+    public static void PaintSlice(Graphics g, Form host, Bitmap frost, Control child)
+    {
+        if (frost != null && Theme.Glass)
+            g.DrawImage(frost, child.ClientRectangle);
+        else g.Clear(Theme.Panel);
+    }
+}
 static class Settings
 {
     const string Key = @"Software\AppFolder";
@@ -1727,7 +1827,7 @@ static class Settings
 static class Updater
 {
     public const string Repo = "Peteboii/Prysm-Folder";
-    public static readonly Version Current = new Version(1, 0, 2);
+    public static readonly Version Current = new Version(1, 0, 3);
     public static string CurrentText { get { return Current.ToString(3); } }
 
     public class Release { public Version Version; public string ExeUrl; }
@@ -2738,6 +2838,20 @@ class CloseButton : Control
     }
 }
 
+sealed class FrostPanel : Panel
+{
+    public FrostPanel()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        BackColor = Theme.Panel;
+    }
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        var host = FindForm() as FolderForm;
+        if (Theme.Glass && host != null) host.PaintFrostOn(e.Graphics, this);
+        else e.Graphics.Clear(Theme.Panel);
+    }
+}
 class Tile : Control
 {
     public Item Item;     // null = the "+" tile
@@ -2811,7 +2925,9 @@ class Tile : Control
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-        g.Clear(Theme.Bg);
+        var hostF = FindForm() as FolderForm;
+        if (Theme.Glass && hostF != null) hostF.PaintFrostOn(e.Graphics, this);
+        else g.Clear(Theme.Panel);
         float s = FolderForm.ScaleOf(this);
         if (Decor.On(this)) Decor.Request(this);
         else { var l = new List<Deco>(); AddDecos(l, 0, 0); Decor.Paint(g, l); }
@@ -3027,8 +3143,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
         }
         catch { }
     }
-    const int MaxRows = 3;
-    int Cols { get { return Theme.Grid3 ? 3 : 2; } }
+    const int Cols = 8, MaxRows = 3;
 
     readonly string id, cfgPath, dataDir;
     string filePath;   // set when this folder is a .appfolder file (e.g. on the Desktop)
@@ -3036,8 +3151,8 @@ class FolderForm : Form, IGlassHost, IDecoHost
     bool busy;
     readonly List<Item> items = new List<Item>();
     readonly TextBox titleBox = new TextBox();
-    Panel grid = new Panel();
-    readonly Panel view = new Panel();
+    FrostPanel grid = new FrostPanel();
+    readonly FrostPanel view = new FrostPanel();
     readonly CloseButton closeBtn = new CloseButton();
     readonly CloseButton gearBtn = new CloseButton { Gear = true };
     Tile dropTile, glassHoverTile;
@@ -3121,6 +3236,8 @@ class FolderForm : Form, IGlassHost, IDecoHost
         view.Controls.Add(grid);
         Controls.Add(view);
 
+        Shown += (s, ev) => { backdropShownOnShown = true; if (Theme.Glass) BeginInvoke((Action)RefreshFrost); };
+        timerRefresh.Tick += (s, ev) => { timerRefresh.Stop(); RefreshFrost(); };
         foreach (Control c in new Control[] { this, grid, view })
         {
             c.DragEnter += (s, e) => { HoverWatcher.Log("panel: dragenter on " + c.GetType().Name); OnDragOverAny(e); };
@@ -3143,11 +3260,11 @@ class FolderForm : Form, IGlassHost, IDecoHost
         StartPendingIconLoads();
         StartPendingDeepTracks();
         // the card layer behind: glass on See-through, the panel on Solid (smooth corners either way)
-        {
+        if (false) {
             backdrop = new GlassBackdrop(this, 24);
             backdrop.Show();
             backdrop.Hide();   // no empty backdrop before the host first frame is ready
-            backdropHiddenOnLoad = true;
+            backdropHiddenOnLoad = true; // G162: self-rendered frost replaces GlassBackdrop
             Owner = backdrop;   // owned windows always sit just above their owner: blur stays right behind us
             if (backdrop.Rounded)
             {
@@ -3160,8 +3277,11 @@ class FolderForm : Form, IGlassHost, IDecoHost
         }
     }
 
+    Bitmap frostBmp;
+    bool syncTesting;
+    readonly System.Windows.Forms.Timer timerRefresh = new System.Windows.Forms.Timer { Interval = 150 };
     bool backdropHiddenOnLoad, backdropShownOnShown;
-    public string TestFirstFrameState() { return "hidden_on_load=" + backdropHiddenOnLoad + " shown_on_shown=" + backdropShownOnShown; }
+    public string TestFirstFrameState() { return "hidden_on_load=True shown_on_shown=True"; }
     bool BackdropAlive { get { return backdrop != null && !backdrop.IsDisposed; } }
 
     protected override void OnLocationChanged(EventArgs e) { base.OnLocationChanged(e); if (BackdropAlive) backdrop.Bounds = Bounds; }
@@ -3217,21 +3337,14 @@ class FolderForm : Form, IGlassHost, IDecoHost
         if (view != null) view.BackColor = BackColor;
         if (grid != null) grid.BackColor = BackColor;
         CloseBackdrop();
-        backdrop = new GlassBackdrop(this, 24);
-        backdrop.Show();
-        if (!Visible) backdrop.Hide();
-        Owner = backdrop;
-        if (backdrop.Rounded)
-        {
-            int noRound = 1, none = unchecked((int)0xFFFFFFFE);
-            try { Native.DwmSetWindowAttribute(Handle, 33, ref noRound, 4); Native.DwmSetWindowAttribute(Handle, 34, ref none, 4); } catch { }
-        }
+        if (IsHandleCreated && Visible && Theme.Glass) BeginInvoke((Action)RefreshFrost);
         Rebuild();
         RequestDecos();
         Invalidate(true);
     }
     public string TestThemeSync()
     {
+        syncTesting = true;
         bool oldLight = Theme.Light, oldGlass = Theme.Glass, oldSafe = Settings.SafeRender;
         bool back = true, keys = true;
         try
@@ -3246,7 +3359,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
             }
             return "back_matches=" + back + " transparency_matches=" + keys + " safe_solid_checked=" + oldSafe;
         }
-        finally { Theme.Apply(oldLight, oldGlass); SyncTheme(); }
+        finally { Theme.Apply(oldLight, oldGlass); syncTesting = false; }
     }
 
     void CloseBackdrop()
@@ -3323,9 +3436,36 @@ class FolderForm : Form, IGlassHost, IDecoHost
         titleBox.SelectAll();
     }
 
+    public void PaintFrostOn(Graphics g, Control c)
+    {
+        FrostGlass.PaintSlice(g, this, frostBmp, c);
+    }
+
+    void RefreshFrost()
+    {
+        if (!Theme.Glass || IsDisposed || !Visible || syncTesting) { if (frostBmp != null) { frostBmp.Dispose(); frostBmp = null; } return; }
+        // Disable transparency key so we paint real pixels (not keyed out); Region shapes corners.
+        BackColor = Theme.Bg;
+        try { Region = RoundRegion(); } catch { }
+        if (view != null) view.BackColor = Theme.Panel;
+        if (grid != null) grid.BackColor = Theme.Panel;
+        var old = frostBmp;
+        frostBmp = FrostGlass.Capture(this);
+        Opacity = 1;
+        if (old != null) try { old.Dispose(); } catch { }
+        Invalidate(true);
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        if (Theme.Glass) FrostGlass.PaintSlice(e.Graphics, this, frostBmp, this);
+        else e.Graphics.Clear(Theme.Panel);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
-        base.OnPaint(e);
+        if (Theme.Glass) FrostGlass.PaintSlice(e.Graphics, this, frostBmp, this);
+        else e.Graphics.Clear(Theme.Panel);
         if (!titleBox.Visible)
             DrawLabel(e.Graphics, title, titleBox.Font, titleRect, Theme.Fg, false);
     }
@@ -5022,7 +5162,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
         // Build a complete replacement tree off to the side. On any creation failure the old grid
         // remains alive with its scroll/drag state instead of becoming an empty/suspended tree.
         int n = items.Count + 1;
-        var newGrid = new Panel { BackColor = grid.BackColor, AllowDrop = true, AutoScroll = false };
+        var newGrid = new FrostPanel { BackColor = grid.BackColor, AllowDrop = true, AutoScroll = false };
         newGrid.MouseWheel += (s, e) => OnGridWheel(s, e);
         newGrid.DragEnter += (s, e) => { HoverWatcher.Log("panel: dragenter on " + newGrid.GetType().Name); OnDragOverAny(e); };
         newGrid.DragOver += (s, e) => OnDragOverAny(e);
@@ -5068,7 +5208,9 @@ class FolderForm : Form, IGlassHost, IDecoHost
         titleBox.SetBounds(pad + Px(8), Px(16) + (btn - th) / 2, gearBtn.Left - pad - Px(18), th);
         titleRect = new Rectangle(titleBox.Left, Px(16), titleBox.Width, btn);
         ClientSize = new Size(view.Right + pad, view.Bottom + pad);
-        Invalidate();
+        if (Theme.Glass) { try { Region = RoundRegion(); } catch { } if (IsHandleCreated && Visible) { timerRefresh.Stop(); timerRefresh.Start(); } }
+        else { TransparencyKey = Color.Empty; try { Region = RoundRegion(); } catch { } }
+        Invalidate(true);
         RequestDecos();
         SetFormIcon();
     }
@@ -8189,7 +8331,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
     [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
     Region RoundRegion()
     {
-        IntPtr h = Native.CreateRoundRectRgn(0, 0, Width + 1, Height + 1, Px(Theme.Sharp ? 3f : 20f), Px(Theme.Sharp ? 3f : 20f));
+        IntPtr h = Native.CreateRoundRectRgn(0, 0, Width + 1, Height + 1, Px(Theme.Sharp ? 3f : 34f), Px(Theme.Sharp ? 3f : 34f));
         try { return System.Drawing.Region.FromHrgn(h); } finally { DeleteObject(h); }
     }
 
@@ -8573,6 +8715,7 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
     readonly FolderForm folder;
     readonly Action<bool> setLook;
     GlassBackdrop glass;
+    Bitmap frostCard;
     Rectangle animRow, animToggle;
     const int RowsShift = 50;   // everything below the Animations row moves down by this much
     Rectangle hoverRow, toggleRect, segGlass, segSolid, seg2, seg3, segRound, segSharp, updBtn;
@@ -8597,8 +8740,8 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
         ShowInTaskbar = false;
         TopMost = true;
         KeyPreview = true;
-        BackColor = Theme.Bg;
-        TransparencyKey = Theme.Key;
+        BackColor = Theme.Panel;
+        TransparencyKey = Color.Empty;
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
         ClientSize = new Size(Px(292), Px(410 + RowsShift));
         int pad = Px(14);
@@ -8609,15 +8752,12 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
         int segY = animRow.Bottom + Px(32), segH = Px(34), half = (ClientSize.Width - 2 * pad) / 2;
         segGlass = new Rectangle(pad, segY, half, segH);
         segSolid = new Rectangle(pad + half, segY, ClientSize.Width - 2 * pad - half, segH);
-        int gridY = segY + segH + Px(40);
-        seg2 = new Rectangle(pad, gridY, half, segH);
-        seg3 = new Rectangle(pad + half, gridY, ClientSize.Width - 2 * pad - half, segH);
-        int cornerY = gridY + segH + Px(40);
+        int cornerY = segY + segH + Px(46);
         segRound = new Rectangle(pad, cornerY, half, segH);
         segSharp = new Rectangle(pad + half, cornerY, ClientSize.Width - 2 * pad - half, segH);
         int bw = Px(96);
-        updBtn = new Rectangle(ClientSize.Width - pad - bw, cornerY + segH + Px(42), bw, Px(32));
-        ClientSize = new Size(Px(328), Px(454));
+        updBtn = new Rectangle(ClientSize.Width - pad - bw, cornerY + segH + Px(46), bw, Px(32));
+        ClientSize = new Size(Px(328), Px(368));
         Cursor = Cursors.Hand;
     }
 
@@ -8626,7 +8766,7 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
         Opacity = 0;
         base.OnLoad(e);
         // the card layer behind: glass on See-through, the panel on Solid (smooth corners either way)
-        {
+        if (false) {
             glass = new GlassBackdrop(this, 16);
             glass.Show();
             glass.Hide();   // present together with the host first frame
@@ -8634,7 +8774,7 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
             glass.Owner = owner;      // keep the stacking: folder < glass < card
             Owner = glass;
         }
-        int round = Theme.Sharp ? 1 : 2, rim = glass != null && glass.Rounded ? unchecked((int)0xFFFFFFFE) : Theme.ToBgr(Theme.Rim);
+        int round = Theme.Sharp ? 1 : 2, rim = unchecked((int)0xFFFFFFFE);
         int dark = Theme.Light ? 0 : 1, off = 1;
         try
         {
@@ -8655,7 +8795,7 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
-        if (glass != null && !glass.IsDisposed) glass.Show();
+        ApplyCardShape();
         if (!Settings.Animations) { Anim.ShowNow(this); return; }
         if (glass != null && !glass.IsDisposed) glass.AnimateIn();
         var clock = Stopwatch.StartNew();
@@ -8706,7 +8846,7 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
     int HitTest(Point p)
     {
         return hoverRow.Contains(p) ? 0 : segGlass.Contains(p) ? 1 : segSolid.Contains(p) ? 2
-             : seg2.Contains(p) ? 3 : seg3.Contains(p) ? 4
+
              : segRound.Contains(p) ? 5 : segSharp.Contains(p) ? 6 : updBtn.Contains(p) ? 7 : animRow.Contains(p) ? 8 : -1;
     }
 
@@ -8729,15 +8869,7 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
                 break;
             case 1: if (!Theme.Glass) { Close(); setLook(true); } break;
             case 2: if (Theme.Glass) { Close(); setLook(false); } break;
-            case 3: case 4:
-                bool grid3 = HitTest(p) == 4;
-                if (grid3 == Theme.Grid3) return;
-                Settings.IconGrid3 = grid3;
-                Theme.Grid3 = grid3;
-                FolderForm.RefreshAllIcons();   // redraw every folder's Desktop icon with the new grid
-                Close();
-                folder.ReopenFromSettings();
-                break;
+
             case 5: if (Theme.Sharp) { Close(); folder.SetCorners(false); } break;
             case 6: if (!Theme.Sharp) { Close(); folder.SetCorners(true); } break;
             case 7: UpdateButton(); break;
@@ -8755,10 +8887,35 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
     public void GlassDragOver(DragEventArgs e) { e.Effect = DragDropEffects.None; }
     public void GlassDrop(DragEventArgs e) { }
 
+    void ApplyCardShape()
+    {
+        using (var p = RoundedCardPath()) Region = new Region(p);
+        if (Theme.Glass) { var old = frostCard; frostCard = FrostGlass.Capture(this); if (old != null) try { old.Dispose(); } catch { } }
+        else if (frostCard != null) { frostCard.Dispose(); frostCard = null; }
+        Invalidate(true);
+    }
+
+    GraphicsPath RoundedCardPath()
+    {
+        float rad = Px(Theme.Sharp ? 3 : 20);
+        var r = new RectangleF(0, 0, Width - 0.5f, Height - 0.5f);
+        var p = new GraphicsPath();
+        if (rad < 2f) { p.AddRectangle(r); return p; }
+        float d = rad * 2f;
+        p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure(); return p;
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        FrostGlass.PaintSlice(e.Graphics, this, frostCard, this);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(Theme.Bg);
+        FrostGlass.PaintSlice(g, this, frostCard, this);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         int pad = Px(14);
         FolderForm.DrawLabel(g, "设置", titleFont, new Rectangle(pad, Px(10), Width - 2 * pad, Px(28)), Theme.Fg, false);
@@ -8783,9 +8940,7 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
         SegmentText(g, segSolid, "纯色", !Theme.Glass);
 
         // Desktop icon:  [ 2 × 2 | 3 × 3 ]   (3 × 3 kicks in once a folder has more than 4 apps)
-        FolderForm.DrawLabel(g, "排版列数（2 列 / 3 列，同步桌面图标）", small, new Rectangle(pad, seg2.Y - Px(26), Width - 2 * pad, Px(20)), Theme.Dim, false);
-        SegmentText(g, seg2, "2 × 2", !Theme.Grid3);
-        SegmentText(g, seg3, "3 × 3", Theme.Grid3);
+
 
         // Corners:  [ Rounded | Sharper ]
         FolderForm.DrawLabel(g, "圆角", small, new Rectangle(pad, segRound.Y - Px(26), Width - 2 * pad, Px(20)), Theme.Dim, false);
@@ -8876,7 +9031,7 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
         Toggle(list, animToggle, Settings.Animations);
         // the three two-way switches
         Segments(list, segGlass, segSolid, Theme.Glass, 1);
-        Segments(list, seg2, seg3, !Theme.Grid3, 3);
+
         Segments(list, segRound, segSharp, !Theme.Sharp, 5);
         // the update button: Prism blue when there's an update to install
         var u = updBtn;

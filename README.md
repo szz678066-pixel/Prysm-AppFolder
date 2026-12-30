@@ -25,11 +25,11 @@ tests/                COM 拖放接口只读测试（绝不调用 Drop、绝不�
 
 ## 下载安装（免编译）
 
-直接到 [Releases](https://github.com/szz678066-pixel/Prysm-AppFolder/releases/latest) 下载 **`Prysm-Folder-Setup-v1.0.2.exe`** 双击运行即可（安装到当前用户目录，无需管理员权限，也不受 PowerShell 执行策略限制）。也可以下载 ZIP 包运行其中的 `install.ps1`。
+直接到 [Releases](https://github.com/szz678066-pixel/Prysm-AppFolder/releases/latest) 下载 **`Prysm-Folder-Setup-v1.0.3.exe`** 双击运行即可（安装到当前用户目录，无需管理员权限，也不受 PowerShell 执行策略限制）。也可以下载 ZIP 包运行其中的 `install.ps1`。
 
 静默安装（可用于脚本部署）：
 ```
-Prysm-Folder-Setup-v1.0.2.exe --silent
+Prysm-Folder-Setup-v1.0.3.exe --silent
 ```
 
 ## 从源码构建
@@ -51,7 +51,7 @@ build.bat
 ```bat
 build-installer.bat
 ```
-生成 `Prysm-Folder-Setup-v1.0.2.exe`（源码位于 `installer/Installer.cs`，内嵌刚编译出的主程序与拖放 DLL）。
+生成 `Prysm-Folder-Setup-v1.0.3.exe`（源码位于 `installer/Installer.cs`，内嵌刚编译出的主程序与拖放 DLL）。
 
 ## 安装与卸载
 
