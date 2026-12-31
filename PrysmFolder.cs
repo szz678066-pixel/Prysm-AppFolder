@@ -1704,8 +1704,9 @@ static class FrostGlass
             SetWindowPos(f.Handle, IntPtr.Zero, ox, oy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             Bitmap blurred = BoxBlur(BoxBlur(shot, 14), 10);
             shot.Dispose();
+            Desaturate(blurred);
             using (var g = Graphics.FromImage(blurred))
-            using (var b = new SolidBrush(Color.FromArgb(Theme.Light ? 34 : 56, Theme.Light ? Color.White : Color.FromArgb(24, 26, 30))))
+            using (var b = new SolidBrush(Color.FromArgb(Theme.Light ? 118 : 96, Theme.Light ? Color.White : Color.FromArgb(24, 26, 30))))
                 g.FillRectangle(b, 0, 0, blurred.Width, blurred.Height);
             return blurred;
         }
@@ -1714,6 +1715,27 @@ static class FrostGlass
             try { SetWindowPos(f.Handle, IntPtr.Zero, ox, oy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); f.Location = new Point(ox, oy); } catch { }
             return null;
         }
+    }
+
+    static void Desaturate(Bitmap bmp)
+    {
+        int w = bmp.Width, h = bmp.Height;
+        if (w <= 0 || h <= 0) return;
+        Rectangle rc = new Rectangle(0, 0, w, h);
+        var d = bmp.LockBits(rc, ImageLockMode.ReadWrite, PixelFormat.Format32bppRgb);
+        byte[] buf = new byte[w * h * 4];
+        System.Runtime.InteropServices.Marshal.Copy(d.Scan0, buf, 0, buf.Length);
+        for (int i = 0; i < buf.Length; i += 4)
+        {
+            int gray = (buf[i + 2] * 299 + buf[i + 1] * 587 + buf[i] * 114) / 1000;
+            // lift toward soft light gray so it reads as clean frosted glass, never dark mud
+            int soft = gray + ((Theme.Light ? 248 : 210) - gray) / 5;
+            if (soft < 0) soft = 0; if (soft > 255) soft = 255;
+            byte v = (byte)soft;
+            buf[i] = v; buf[i + 1] = v; buf[i + 2] = v;
+        }
+        System.Runtime.InteropServices.Marshal.Copy(buf, 0, d.Scan0, buf.Length);
+        bmp.UnlockBits(d);
     }
 
     static Bitmap BoxBlur(Bitmap src, int radius)
@@ -1766,10 +1788,28 @@ static class FrostGlass
         return dst;
     }
 
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hWnd, out WinRect lpRect);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hWnd, ref WinPoint lpPoint);
+    [StructLayout(LayoutKind.Sequential)] struct WinRect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct WinPoint { public int X, Y; }
+
+    // frostBmp covers the window's ClientRectangle (same physical size as screen pixels under it because PerMonitorV2 is 1:1).
+    // Every control draws the exact sub-rectangle of frostBmp that sits behind it on screen -> seamless, zero repetition.
     public static void PaintSlice(Graphics g, Form host, Bitmap frost, Control child)
     {
-        if (frost != null && Theme.Glass)
-            g.DrawImage(frost, child.ClientRectangle);
+        if (frost != null && Theme.Glass && host != null && !host.IsDisposed)
+        {
+            Point hostClientScreen = host.PointToScreen(Point.Empty);
+            Point childScreen = child.PointToScreen(Point.Empty);
+            int ox = childScreen.X - hostClientScreen.X;
+            int oy = childScreen.Y - hostClientScreen.Y;
+            using (var br = new SolidBrush(Color.FromArgb(243, 244, 247))) g.FillRectangle(br, 0, 0, child.Width, child.Height);
+            int sx = Math.Max(0, Math.Min(frost.Width - 1, ox));
+            int sy = Math.Max(0, Math.Min(frost.Height - 1, oy));
+            int w = Math.Max(1, Math.Min(child.Width, frost.Width - sx));
+            int h = Math.Max(1, Math.Min(child.Height, frost.Height - sy));
+            g.DrawImage(frost, new Rectangle(0, 0, w, h), new Rectangle(sx, sy, w, h), GraphicsUnit.Pixel);
+        }
         else g.Clear(Theme.Panel);
     }
 }
@@ -1827,7 +1867,7 @@ static class Settings
 static class Updater
 {
     public const string Repo = "Peteboii/Prysm-Folder";
-    public static readonly Version Current = new Version(1, 0, 3);
+    public static readonly Version Current = new Version(1, 0, 4);
     public static string CurrentText { get { return Current.ToString(3); } }
 
     public class Release { public Version Version; public string ExeUrl; }
@@ -8012,11 +8052,11 @@ class FolderForm : Form, IGlassHost, IDecoHost
             using (var p = Rounded(box, size * (Theme.Sharp ? 0.10f : 0.22f)))
             {
                 Color panel = Theme.Light ? Color.FromArgb(0xf3, 0xf3, 0xf5) : Theme.Glass ? Color.FromArgb(0x14, 0x14, 0x16) : Color.FromArgb(0x20, 0x20, 0x22);
-                int body = Theme.Glass ? (Theme.Light ? 72 : 78) : 255;
+                int body = Theme.Glass ? (Theme.Light ? 26 : 44) : 252;
                 using (var b = new SolidBrush(Color.FromArgb(body, panel))) g.FillPath(b, p);
                 g.SetClip(p);
                 // Prism's sheen: a breath of white, brighter at the top
-                int top = Theme.Light ? (Theme.Glass ? 42 : 40) : (Theme.Glass ? 30 : 16), bottom = Theme.Light ? (Theme.Glass ? 8 : 12) : 6;
+                int top = Theme.Light ? (Theme.Glass ? 14 : 40) : (Theme.Glass ? 18 : 16), bottom = Theme.Light ? (Theme.Glass ? 4 : 12) : 4;
                 using (var sheen = new LinearGradientBrush(box, Color.FromArgb(top, 255, 255, 255), Color.FromArgb(bottom, 255, 255, 255), 90f))
                     g.FillRectangle(sheen, box);
                 g.ResetClip();
