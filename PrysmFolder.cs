@@ -1869,7 +1869,7 @@ static class Settings
 static class Updater
 {
     public const string Repo = "Peteboii/Prysm-Folder";
-    public static readonly Version Current = new Version(1, 0, 5);
+    public static readonly Version Current = new Version(1, 0, 6);
     public static string CurrentText { get { return Current.ToString(3); } }
 
     public class Release { public Version Version; public string ExeUrl; }
@@ -8049,11 +8049,11 @@ class FolderForm : Form, IGlassHost, IDecoHost
             using (var p = Rounded(box, size * (Theme.Sharp ? 0.10f : 0.22f)))
             {
                 Color panel = Theme.Light ? Color.FromArgb(0xf3, 0xf3, 0xf5) : Theme.Glass ? Color.FromArgb(0x14, 0x14, 0x16) : Color.FromArgb(0x20, 0x20, 0x22);
-                int body = Theme.Glass ? (Theme.Light ? 26 : 44) : 252;
+                int body = Theme.Glass ? (Theme.Light ? 150 : 135) : 250;
                 using (var b = new SolidBrush(Color.FromArgb(body, panel))) g.FillPath(b, p);
                 g.SetClip(p);
                 // Prism's sheen: a breath of white, brighter at the top
-                int top = Theme.Light ? (Theme.Glass ? 14 : 40) : (Theme.Glass ? 18 : 16), bottom = Theme.Light ? (Theme.Glass ? 4 : 12) : 4;
+                int top = Theme.Light ? (Theme.Glass ? 120 : 70) : (Theme.Glass ? 46 : 20), bottom = Theme.Light ? 20 : (Theme.Glass ? 10 : 4);
                 using (var sheen = new LinearGradientBrush(box, Color.FromArgb(top, 255, 255, 255), Color.FromArgb(bottom, 255, 255, 255), 90f))
                     g.FillRectangle(sheen, box);
                 g.ResetClip();
@@ -8211,6 +8211,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
             }
         }
         try { Installer.WriteTemplate(); } catch { }
+        if (force) { try { Native.SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); } catch { } }
     }
 
     static void Glow(Graphics g, PointF c, float radius, Color col)
