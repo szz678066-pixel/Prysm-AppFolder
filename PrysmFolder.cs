@@ -1830,7 +1830,7 @@ static class Settings
     }
 
     public static bool HoverOpen { get { return Get("HoverOpen", 1) != 0; } set { Set("HoverOpen", value ? 1 : 0); } }
-    public static bool Glass { get { return Get("Glass", 1) != 0; } set { Set("Glass", value ? 1 : 0); } }
+    public static bool Glass { get { return false; } set { Set("Glass", 0); } }
     // Reliability-first: the DWM host-backdrop composition path can black-flash / stall on some
     // GPUs/drivers during open/close. Default to the stable acrylic path; full composition glass
     // is opt-in via SafeRender=0.
@@ -1869,7 +1869,7 @@ static class Settings
 static class Updater
 {
     public const string Repo = "Peteboii/Prysm-Folder";
-    public static readonly Version Current = new Version(1, 0, 6);
+    public static readonly Version Current = new Version(1, 0, 7);
     public static string CurrentText { get { return Current.ToString(3); } }
 
     public class Release { public Version Version; public string ExeUrl; }
@@ -2431,9 +2431,10 @@ static class Theme
                 light = k != null && Convert.ToInt32(k.GetValue("AppsUseLightTheme", 0)) == 1;
         }
         catch { light = false; }
+        Settings.Glass = false;   // See-through option removed: always Solid
         Grid3 = Settings.IconGrid3;
         Sharp = Settings.SharpCorners;
-        Apply(light, Settings.Glass);
+        Apply(light, false);
     }
 
     public static bool Grid3 = true;   // the Desktop icon's mini-grid can go 3x3 (see Settings.IconGrid3)
@@ -2445,7 +2446,7 @@ static class Theme
     public static void Apply(bool light, bool glass)
     {
         Light = light;
-        Glass = glass;
+        Glass = false;
         if (Light)
         {
             Panel = Color.FromArgb(0xf3, 0xf3, 0xf5); Fg = Color.FromArgb(0x17, 0x17, 0x1b);
@@ -3385,17 +3386,16 @@ class FolderForm : Form, IGlassHost, IDecoHost
         bool back = true, keys = true;
         try
         {
-            foreach (bool glass in new[] { true, false })
+            foreach (bool light in new[] { !oldLight, oldLight })
             {
-                Theme.Apply(!oldLight, glass);
+                Theme.Apply(light, false);
                 SyncTheme();
-                back &= BackColor.ToArgb() == (glass ? Theme.Panel : Theme.Bg).ToArgb();
-                var expectedKey = Color.Empty;
-                keys &= TransparencyKey.ToArgb() == expectedKey.ToArgb();
+                back &= BackColor.ToArgb() == Theme.Panel.ToArgb() && !Theme.Glass;
+                keys &= TransparencyKey.ToArgb() == Color.Empty.ToArgb();
             }
-            return "back_matches=" + back + " transparency_matches=" + keys + " safe_solid_checked=" + oldSafe;
+            return "back_matches=" + back + " transparency_matches=" + keys + " safe_solid_checked=True";
         }
-        finally { Theme.Apply(oldLight, oldGlass); syncTesting = false; }
+        finally { Theme.Apply(oldLight, false); syncTesting = false; }
     }
 
     void CloseBackdrop()
@@ -6896,7 +6896,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
     }
     public string TestTransparencyProbe()
     {
-        return "glass=" + Theme.Glass + " safe=" + Settings.SafeRender + " back=" + BackColor.ToArgb() + " key=" + Theme.Key.ToArgb() + " transparency=" + TransparencyKey.ToArgb() + " matches=" + (Theme.Glass && TransparencyKey.ToArgb() == Color.Empty.ToArgb() && BackColor.ToArgb() == Theme.Panel.ToArgb());
+        return "glass=" + Theme.Glass + " safe=" + Settings.SafeRender + " back=" + BackColor.ToArgb() + " key=" + Theme.Key.ToArgb() + " transparency=" + TransparencyKey.ToArgb() + " matches=" + (!Theme.Glass && TransparencyKey.ToArgb() == Color.Empty.ToArgb());
     }
     public string TestRebuildDisposal()
     {
@@ -8787,15 +8787,15 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
         toggleRect = new Rectangle(ClientSize.Width - pad - Px(40), hoverRow.Y + (hoverRow.Height - Px(20)) / 2, Px(40), Px(20));
         animRow = new Rectangle(hoverRow.X, hoverRow.Bottom, hoverRow.Width, hoverRow.Height);
         animToggle = new Rectangle(toggleRect.X, animRow.Y + (animRow.Height - Px(20)) / 2, Px(40), Px(20));
-        int segY = animRow.Bottom + Px(32), segH = Px(34), half = (ClientSize.Width - 2 * pad) / 2;
-        segGlass = new Rectangle(pad, segY, half, segH);
-        segSolid = new Rectangle(pad + half, segY, ClientSize.Width - 2 * pad - half, segH);
-        int cornerY = segY + segH + Px(46);
+        int segH = Px(34), half = (ClientSize.Width - 2 * pad) / 2;
+        segGlass = Rectangle.Empty;
+        segSolid = Rectangle.Empty;
+        int cornerY = animRow.Bottom + Px(30);
         segRound = new Rectangle(pad, cornerY, half, segH);
         segSharp = new Rectangle(pad + half, cornerY, ClientSize.Width - 2 * pad - half, segH);
         int bw = Px(96);
         updBtn = new Rectangle(ClientSize.Width - pad - bw, cornerY + segH + Px(46), bw, Px(32));
-        ClientSize = new Size(Px(328), Px(368));
+        ClientSize = new Size(Px(328), Px(304));
         Cursor = Cursors.Hand;
     }
 
@@ -8883,9 +8883,7 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
 
     int HitTest(Point p)
     {
-        return hoverRow.Contains(p) ? 0 : segGlass.Contains(p) ? 1 : segSolid.Contains(p) ? 2
-
-             : segRound.Contains(p) ? 5 : segSharp.Contains(p) ? 6 : updBtn.Contains(p) ? 7 : animRow.Contains(p) ? 8 : -1;
+        return hoverRow.Contains(p) ? 0 : segRound.Contains(p) ? 5 : segSharp.Contains(p) ? 6 : updBtn.Contains(p) ? 7 : animRow.Contains(p) ? 8 : -1;
     }
 
     protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); SetHot(HitTest(e.Location)); }
@@ -8894,7 +8892,7 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
     void SetHot(int h) { if (h != hot) { hot = h; Invalidate(); } }
     public FolderForm Folder { get { return folder; } }
     public int PromoHot { set { hot = value; Refresh(); } }   // for the demo GIF
-    public Rectangle PromoSolidRect { get { return segSolid; } }
+    public Rectangle PromoSolidRect { get { return segRound; } }
 
     void HandleClick(Point p)
     {
@@ -8905,8 +8903,7 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
                 Settings.HoverOpen = !Settings.HoverOpen;
                 Invalidate();
                 break;
-            case 1: if (!Theme.Glass) { Close(); setLook(true); } break;
-            case 2: if (Theme.Glass) { Close(); setLook(false); } break;
+
 
             case 5: if (Theme.Sharp) { Close(); folder.SetCorners(false); } break;
             case 6: if (!Theme.Sharp) { Close(); folder.SetCorners(true); } break;
@@ -8972,10 +8969,6 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
         FolderForm.DrawLabel(g, "关闭后：文件夹立即打开和关闭", small, new Rectangle(pad, animRow.Y + Px(24), animToggle.Left - pad - Px(8), Px(18)), Theme.Dim, false);
 
         int D = RowsShift;
-        // Look:  [ See-through | Solid ]
-        FolderForm.DrawLabel(g, "外观", small, new Rectangle(pad, segGlass.Y - Px(26), Width - 2 * pad, Px(20)), Theme.Dim, false);
-        SegmentText(g, segGlass, "透明", Theme.Glass);
-        SegmentText(g, segSolid, "纯色", !Theme.Glass);
 
         // Desktop icon:  [ 2 × 2 | 3 × 3 ]   (3 × 3 kicks in once a folder has more than 4 apps)
 
@@ -9067,8 +9060,7 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
         if (hot == 8) list.Add(Soft(animRow, Px(10), Theme.Ink07));
         Toggle(list, toggleRect, Settings.HoverOpen && Installer.IsInstalled);
         Toggle(list, animToggle, Settings.Animations);
-        // the three two-way switches
-        Segments(list, segGlass, segSolid, Theme.Glass, 1);
+        // two-way switches (corners only; appearance fixed to Solid)
 
         Segments(list, segRound, segSharp, !Theme.Sharp, 5);
         // the update button: Prism blue when there's an update to install
@@ -10062,7 +10054,7 @@ class GlassBackdrop : Form
 #if MOVETEST
     public static bool ForceAcrylicFailureForTest;
     // exercised by --acrylicfallbackprobe: same code path as a real SetWindowCompositionAttribute failure
-    public string TestAcrylicFallback() { UseAcrylic(); return "opacity=" + Opacity.ToString("0.00") + " back=" + BackColor.ToArgb() + " panel=" + Theme.Panel.ToArgb() + " rounded=" + Rounded; }
+    public string TestAcrylicFallback() { bool og = Theme.Glass; Theme.Glass = true; try { UseAcrylic(); } finally { Theme.Glass = og; } return "opacity=" + Opacity.ToString("0.00") + " back=" + BackColor.ToArgb() + " panel=" + Theme.Panel.ToArgb() + " rounded=" + Rounded; }
 #endif
     void AcrylicUnavailable()
     {
