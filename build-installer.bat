@@ -5,13 +5,12 @@ cd /d "%~dp0"
 
 set "VER=%~1"
 if "%VER%"=="" (
-  for /f "tokens=*" %%a in ('powershell -NoProfile -Command "if (Select-String -Path 'PrysmFolder.cs' -Pattern 'new Version\((\d+),\s*(\d+),\s*(\d+)\)') { $Matches[1] + '.' + $Matches[2] + '.' + $Matches[3] }"') do set "VER=%%a"
+  for /f "tokens=*" %%a in ('powershell -NoProfile -Command "$m = Select-String -Path 'PrysmFolder.cs' -Pattern 'new Version\((\d+),\s*(\d+),\s*(\d+)\)' | Select-Object -First 1; if ($m) { ($m.Matches[0].Groups[1].Value) + '.' + ($m.Matches[0].Groups[2].Value) + '.' + ($m.Matches[0].Groups[3].Value) }"') do set "VER=%%a"
 )
-if "%VER%"=="" set "VER=1.0.4"
+if "%VER%"=="" set "VER=1.0.5"
 
 set "FW=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319"
 if not exist "%FW%\csc.exe" set "FW=%WINDIR%\Microsoft.NET\Framework\v4.0.30319"
-set "MD=%WINDIR%\System32\WinMetadata"
 
 call "%~dp0build.bat"
 if errorlevel 1 exit /b 1

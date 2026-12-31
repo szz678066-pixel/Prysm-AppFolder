@@ -1808,6 +1808,8 @@ static class FrostGlass
             int sy = Math.Max(0, Math.Min(frost.Height - 1, oy));
             int w = Math.Max(1, Math.Min(child.Width, frost.Width - sx));
             int h = Math.Max(1, Math.Min(child.Height, frost.Height - sy));
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+            g.PixelOffsetMode = PixelOffsetMode.Half;
             g.DrawImage(frost, new Rectangle(0, 0, w, h), new Rectangle(sx, sy, w, h), GraphicsUnit.Pixel);
         }
         else g.Clear(Theme.Panel);
@@ -1867,7 +1869,7 @@ static class Settings
 static class Updater
 {
     public const string Repo = "Peteboii/Prysm-Folder";
-    public static readonly Version Current = new Version(1, 0, 4);
+    public static readonly Version Current = new Version(1, 0, 5);
     public static string CurrentText { get { return Current.ToString(3); } }
 
     public class Release { public Version Version; public string ExeUrl; }
@@ -2830,7 +2832,9 @@ class CloseButton : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(Theme.Bg);
+        var hostF = FindForm() as FolderForm;
+        if (Theme.Glass && hostF != null) hostF.PaintFrostOn(g, this);
+        else g.Clear(Theme.Panel);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         if (Decor.On(this)) Decor.Request(this);
         else { var l = new List<Deco>(); AddDecos(l, 0, 0); Decor.Paint(g, l); }
@@ -3223,15 +3227,12 @@ class FolderForm : Form, IGlassHost, IDecoHost
 
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
-        BackColor = Theme.Bg;
-        if (Settings.SafeRender)
+        BackColor = (Theme.Glass ? Theme.Panel : Theme.Bg);
+        TransparencyKey = Color.Empty;
+        if (Settings.SafeRender || Theme.Glass)
         {
-            BackColor = Theme.Bg; Region = RoundRegion();
-            // Theme.Bg is already Theme.Key for Glass. The missing TransparencyKey made the main
-            // window opaque over acrylic; keep the stable acrylic path but let it show through.
-            if (Theme.Glass) TransparencyKey = Theme.Key;
+            BackColor = (Theme.Glass ? Theme.Panel : Theme.Bg); Region = RoundRegion();
         }
-        else TransparencyKey = Theme.Key;   // background shows the card layer behind (glass, or the solid panel)
         ForeColor = Theme.Fg;
         Font = Theme.UiFont(9f);
         KeyPreview = true;
@@ -3366,14 +3367,9 @@ class FolderForm : Form, IGlassHost, IDecoHost
     void SyncTheme()
     {
         if (IsDisposed) return;
-        BackColor = Theme.Bg;
-        if (Settings.SafeRender)
-        {
-            TransparencyKey = Color.Empty;
-            if (Theme.Glass) TransparencyKey = Theme.Key;
-            Region = RoundRegion();
-        }
-        else TransparencyKey = Theme.Key;
+        BackColor = Theme.Glass ? Theme.Panel : Theme.Bg;
+        TransparencyKey = Color.Empty;
+        try { Region = RoundRegion(); } catch { }
         if (view != null) view.BackColor = BackColor;
         if (grid != null) grid.BackColor = BackColor;
         CloseBackdrop();
@@ -3393,8 +3389,8 @@ class FolderForm : Form, IGlassHost, IDecoHost
             {
                 Theme.Apply(!oldLight, glass);
                 SyncTheme();
-                back &= BackColor.ToArgb() == Theme.Bg.ToArgb();
-                var expectedKey = !oldSafe || glass ? Theme.Key : Color.Empty;
+                back &= BackColor.ToArgb() == (glass ? Theme.Panel : Theme.Bg).ToArgb();
+                var expectedKey = Color.Empty;
                 keys &= TransparencyKey.ToArgb() == expectedKey.ToArgb();
             }
             return "back_matches=" + back + " transparency_matches=" + keys + " safe_solid_checked=" + oldSafe;
@@ -3485,7 +3481,8 @@ class FolderForm : Form, IGlassHost, IDecoHost
     {
         if (!Theme.Glass || IsDisposed || !Visible || syncTesting) { if (frostBmp != null) { frostBmp.Dispose(); frostBmp = null; } return; }
         // Disable transparency key so we paint real pixels (not keyed out); Region shapes corners.
-        BackColor = Theme.Bg;
+        TransparencyKey = Color.Empty;
+        BackColor = Theme.Panel;
         try { Region = RoundRegion(); } catch { }
         if (view != null) view.BackColor = Theme.Panel;
         if (grid != null) grid.BackColor = Theme.Panel;
@@ -5248,7 +5245,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
         titleBox.SetBounds(pad + Px(8), Px(16) + (btn - th) / 2, gearBtn.Left - pad - Px(18), th);
         titleRect = new Rectangle(titleBox.Left, Px(16), titleBox.Width, btn);
         ClientSize = new Size(view.Right + pad, view.Bottom + pad);
-        if (Theme.Glass) { try { Region = RoundRegion(); } catch { } if (IsHandleCreated && Visible) { timerRefresh.Stop(); timerRefresh.Start(); } }
+        if (Theme.Glass) { TransparencyKey = Color.Empty; try { Region = RoundRegion(); } catch { } if (IsHandleCreated && Visible) { timerRefresh.Stop(); timerRefresh.Start(); } }
         else { TransparencyKey = Color.Empty; try { Region = RoundRegion(); } catch { } }
         Invalidate(true);
         RequestDecos();
@@ -6899,7 +6896,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
     }
     public string TestTransparencyProbe()
     {
-        return "glass=" + Theme.Glass + " safe=" + Settings.SafeRender + " back=" + BackColor.ToArgb() + " key=" + Theme.Key.ToArgb() + " transparency=" + TransparencyKey.ToArgb() + " matches=" + (Theme.Glass && BackColor.ToArgb() == Theme.Key.ToArgb() && TransparencyKey.ToArgb() == Theme.Key.ToArgb());
+        return "glass=" + Theme.Glass + " safe=" + Settings.SafeRender + " back=" + BackColor.ToArgb() + " key=" + Theme.Key.ToArgb() + " transparency=" + TransparencyKey.ToArgb() + " matches=" + (Theme.Glass && TransparencyKey.ToArgb() == Color.Empty.ToArgb() && BackColor.ToArgb() == Theme.Panel.ToArgb());
     }
     public string TestRebuildDisposal()
     {
