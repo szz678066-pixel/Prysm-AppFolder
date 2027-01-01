@@ -1890,7 +1890,7 @@ static class Settings
 static class Updater
 {
     public const string Repo = "Peteboii/Prysm-Folder";
-    public static readonly Version Current = new Version(1, 0, 11);
+    public static readonly Version Current = new Version(1, 0, 12);
     public static string CurrentText { get { return Current.ToString(3); } }
 
     public class Release { public Version Version; public string ExeUrl; }
@@ -3339,13 +3339,15 @@ class FolderForm : Form, IGlassHost, IDecoHost
             if (WorkAreaOverrideForTest.HasValue) return WorkAreaOverrideForTest.Value;
 #endif
             return IsHandleCreated && Width > 0 && Height > 0 ? Screen.FromControl(this).WorkingArea :
-                Screen.FromPoint(OpenAt.HasValue ? OpenAt.Value : Location).WorkingArea;
+                Screen.FromPoint(OpenAt.HasValue ? OpenAt.Value : Cursor.Position).WorkingArea;
         }
     }
     // Real monitor work area used for layout. Only a WM_DPICHANGED transition pins this to the
     // target monitor (Screen.FromRectangle(suggested)); the suggested window rect itself is never
     // treated as a work area.
     Rectangle? layoutWorkAreaOverride;
+    Rectangle builtWorkArea;
+    bool hasBuiltWorkArea;
     Rectangle LayoutWorkArea { get { return layoutWorkAreaOverride ?? CurrentWorkArea; } }
     bool HasLayoutWorkAreaOverride
     {
@@ -5897,6 +5899,8 @@ class FolderForm : Form, IGlassHost, IDecoHost
         Invalidate(true);
         RequestDecos();
         SetFormIcon();
+        builtWorkArea = LayoutWorkArea;
+        hasBuiltWorkArea = true;
     }
 
     void WireTile(Tile t)
@@ -9474,6 +9478,37 @@ class FolderForm : Form, IGlassHost, IDecoHost
             finally { layoutWorkAreaOverride = previousOverride; }
             return;
         }
+        // Resolution / taskbar / monitor work-area changes and finishing a window drag across
+        // monitors: reflow if the work area changed, then clamp the window back inside it.
+        if (m.Msg == 0x007E /*WM_DISPLAYCHANGE*/ || m.Msg == 0x001A /*WM_SETTINGCHANGE*/ ||
+            m.Msg == 0x0232 /*WM_EXITSIZEMOVE*/)
+        {
+            bool settingChanged = m.Msg != 0x001A || (long)m.WParam == 0x002F /*SPI_SETWORKAREA*/;
+            if (settingChanged && IsHandleCreated && !IsDisposed)
+            {
+                try
+                {
+                    Rectangle now = Screen.FromControl(this).WorkingArea;
+                    if (!hasBuiltWorkArea || now != builtWorkArea)
+                    {
+                        layoutWorkAreaOverride = null;
+                        BeginInvoke((Action)(() =>
+                        {
+                            if (IsDisposed) return;
+                            layoutWorkAreaOverride = null;
+                            Rebuild();
+                            ClampLocationToWorkArea(Location);
+                            Invalidate(true);
+                        }));
+                    }
+                    else if (m.Msg == 0x0232)
+                    {
+                        ClampLocationToWorkArea(Location);
+                    }
+                }
+                catch { }
+            }
+        }
         if (m.Msg == 0x84 && (int)m.Result == 1) // WM_NCHITTEST -> HTCLIENT
         {
             var p = PointToClient(new Point((short)((long)m.LParam & 0xFFFF), (short)(((long)m.LParam >> 16) & 0xFFFF)));
@@ -12455,7 +12490,7 @@ static class HoverWatcher
             Point lastP = new Point(int.MinValue, 0);
             bool lastRight = false;
             Native.HighResClock();
-            var timer = new System.Windows.Forms.Timer { Interval = 50 };
+            var timer = new System.Windows.Forms.Timer { Interval = 25 };
             timer.Tick += (s, e) =>
             {
                 if (FolderForm.PanelDragging)
@@ -12482,7 +12517,7 @@ static class HoverWatcher
                 if (!right) RequestDesktopHit(p);
                 hit = LatestDesktopHit;
                 hitCurrent = hit.Valid && hit.Point == p;
-                timer.Interval = left || dragging || wasDown || !hitCurrent ? 16 : 50;
+                timer.Interval = left || dragging || wasDown || !hitCurrent ? 16 : 25;
 
                 bool released = !left && wasDown;
                 if (left && !wasDown)
