@@ -1890,7 +1890,7 @@ static class Settings
 static class Updater
 {
     public const string Repo = "Peteboii/Prysm-Folder";
-    public static readonly Version Current = new Version(1, 0, 10);
+    public static readonly Version Current = new Version(1, 0, 11);
     public static string CurrentText { get { return Current.ToString(3); } }
 
     public class Release { public Version Version; public string ExeUrl; }
@@ -3513,7 +3513,8 @@ class FolderForm : Form, IGlassHost, IDecoHost
 
     protected override void OnLoad(EventArgs e)
     {
-        Rebuild();
+        // The constructor already rebuilt the grid; rebuilding again here doubled open cost
+        // for no visual change. DPI changes still rebuild through ApplyDpiScale/WM_DPICHANGED.
         if (OpenAt.HasValue)
         {
             ClampLocationToWorkArea(OpenAt.Value);
@@ -9042,7 +9043,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
             if (Convert.ToInt32(Registry.GetValue("HKEY_CURRENT_USER\\Software\\AppFolder", "iconrefresh", 0)) != 1) return;
             if (iconRefreshTimer == null)
             {
-                iconRefreshTimer = new System.Windows.Forms.Timer { Interval = 350 };
+                iconRefreshTimer = new System.Windows.Forms.Timer { Interval = 1000 };
                 iconRefreshTimer.Tick += delegate
                 {
                     iconRefreshTimer.Stop();
