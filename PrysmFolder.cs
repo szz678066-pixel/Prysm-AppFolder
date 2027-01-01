@@ -632,6 +632,9 @@ static class Mover
     {
         get
         {
+#if MOVETEST
+            if (!string.IsNullOrEmpty(StorageOverrideForTest)) return StorageOverrideForTest;
+#endif
             try
             {
                 using (var k = Registry.CurrentUser.OpenSubKey(@"Software\AppFolder"))
@@ -653,12 +656,20 @@ static class Mover
     }
 
     // The Desktop folder (yours or the shared one) a path sits directly in, or null.
+    public static string UserDesktopDir()
+    {
+#if MOVETEST
+        if (!string.IsNullOrEmpty(UserDesktopOverrideForTest)) return UserDesktopOverrideForTest;
+#endif
+        return Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+    }
+
     static string DesktopOf(string p)
     {
         try
         {
             string d = Path.GetDirectoryName(Norm(p));
-            foreach (string desk in new[] { Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), CommonDesktopDir() })
+            foreach (string desk in new[] { UserDesktopDir(), CommonDesktopDir() })
                 if (!string.IsNullOrEmpty(desk) && string.Equals(d, Norm(desk), StringComparison.OrdinalIgnoreCase)) return desk;
         }
         catch { }
@@ -692,6 +703,11 @@ static class Mover
         if (!string.IsNullOrEmpty(CommonDesktopOverrideForTest)) return CommonDesktopOverrideForTest;
 #endif
         return Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
+    }
+
+    public static string CommonDesktopDirForDedup()
+    {
+        return CommonDesktopDir();
     }
 
     public static bool IsCommonDesktopPath(string p)
@@ -1020,6 +1036,10 @@ static class Mover
     public static bool FailCompensationMove;
     public static int FailIntoStorageAfter;
     public static string CommonDesktopOverrideForTest;
+    public static string UserDesktopOverrideForTest;
+    public static string StorageOverrideForTest;
+    public static string DedupBackupOverrideForTest;
+    public static bool FailDesktopDeleteForTest;
 #endif
     // compensation. FreeName still protects an unexpected destination collision.
     public static string MoveTo(string p, string target)
@@ -1869,7 +1889,7 @@ static class Settings
 static class Updater
 {
     public const string Repo = "Peteboii/Prysm-Folder";
-    public static readonly Version Current = new Version(1, 0, 7);
+    public static readonly Version Current = new Version(1, 0, 8);
     public static string CurrentText { get { return Current.ToString(3); } }
 
     public class Release { public Version Version; public string ExeUrl; }
@@ -1989,11 +2009,12 @@ class AbsorbFx : Form
     public static bool FailOnShownForTest;
 #endif
 
-    readonly List<Image> icons;
-    readonly Image targetIcon;
-    readonly Point from, to;
-    readonly Rectangle glyph;       // the folder icon's picture, in screen coordinates
-    readonly int w, h, ox, oy;      // the window's size and its top-left corner on screen
+    List<Image> icons;
+    Image targetIcon;
+    Point from, to;
+    Rectangle glyph;       // the folder icon's picture, in screen coordinates
+    readonly int w, h;
+    int ox, oy;      // the window's size and its top-left corner on screen
     readonly Stopwatch clock = Stopwatch.StartNew();
     SmoothTimer timer;
     IntPtr memDc, dib, oldBmp, bits;
@@ -2013,7 +2034,7 @@ class AbsorbFx : Form
 
     // start: where the item was picked up (its old Desktop icon, or the drop point when it came
     // from somewhere else); dropAt: where it was let go, which is on the folder's own icon.
-    public static void Play(Point start, Point dropAt, List<Image> icons, Image targetIcon = null, bool pumpUntilClosed = false)
+    public static void Play(Point start, Point dropAt, List<Image> icons, Image targetIcon = null, bool pumpUntilClosed = false, Action<AbsorbFx> created = null, Rectangle? targetBounds = null)
     {
         bool transferred = false;
         AbsorbFx fx = null;
@@ -2022,11 +2043,13 @@ class AbsorbFx : Form
             HoverWatcher.Log("fx: begin; icons=" + (icons == null ? 0 : icons.Count) + ", animations=" + Settings.Animations + ", from=" + start + ", drop=" + dropAt);
             if (icons == null || icons.Count == 0 || !Settings.Animations) { DisposeIcons(icons, targetIcon); return; }
             Rectangle r; string name;
-            if (!HoverWatcher.IconRectAt(dropAt, out r, out name)) r = new Rectangle(dropAt.X - 32, dropAt.Y - 32, 64, 64);
+            if (targetBounds.HasValue) r = targetBounds.Value;
+            else if (!HoverWatcher.IconRectAt(dropAt, out r, out name)) r = new Rectangle(dropAt.X - 32, dropAt.Y - 32, 64, 64);
             HoverWatcher.Log("fx: target=" + r);
             // G129: never open a second modal message pump on the drop path. The form owns
             // the images from this point and disposes them in OnFormClosed.
             fx = new AbsorbFx(start, r, icons, targetIcon);
+            if (created != null) created(fx);
             if (pumpUntilClosed) fx.FormClosed += (s, e) => Application.ExitThread();
             fx.Show();
             transferred = true;
@@ -2058,7 +2081,7 @@ class AbsorbFx : Form
         try { if (targetIcon != null) targetIcon.Dispose(); } catch { }
     }
 
-    AbsorbFx(Point start, Rectangle glyph, List<Image> icons, Image target = null)
+    internal AbsorbFx(Point start, Rectangle glyph, List<Image> icons, Image target = null)
     {
         this.icons = icons;
         this.targetIcon = target;
@@ -2075,7 +2098,7 @@ class AbsorbFx : Form
         TopMost = true;
         Location = new Point(ox, oy);
         Size = new Size(w, h);
-        Text = "absorb";
+        Text = "absorb-pending";
     }
 
     protected override CreateParams CreateParams
@@ -2087,6 +2110,12 @@ class AbsorbFx : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        if (frameG != null) { RestartDrop(); return; }
+        InitializeFrame();
+    }
+
+    void InitializeFrame()
+    {
         try
         {
 #if MOVETEST
@@ -2110,16 +2139,55 @@ class AbsorbFx : Form
                 double ms = clock.Elapsed.TotalMilliseconds;
                 if (ms >= TotalMs) Finish(); else Draw(ms, true);
             };
-            timer.Start();
-            Draw(0, true);
+            if (reusable) Draw(16, false);
+            else RestartDrop();
         }
         catch (Exception ex) { HoverWatcher.Log("fx: on-shown: " + ex); Close(); }
     }
 
+    bool reusable, closingReusable;
+    public event EventHandler ReusableFinished;
+    public void PrepareReusable()
+    {
+        reusable = true;
+        InitializeFrame();
+        Hide();
+    }
+    public void RestartDropAt(Point center)
+    {
+        if (!reusable || IsDisposed) return;
+        from = to = center;
+        glyph = new Rectangle(center.X - 32, center.Y - 32, 64, 64);
+        ox = center.X - w / 2; oy = center.Y - h / 2;
+        Location = new Point(ox, oy);
+        clock.Restart();
+        if (Visible) RestartDrop(); else Show();
+    }
+    void RestartDrop()
+    {
+        if (timer == null)
+        {
+            timer = new SmoothTimer();
+            timer.Tick += (o, a) =>
+            {
+                double ms = clock.Elapsed.TotalMilliseconds;
+                if (ms >= TotalMs) Finish(); else Draw(ms, true);
+            };
+        }
+        timer.Start();
+        Draw(16, true);
+    }
+
     void Finish()
     {
-        try { if (timer != null) { timer.Stop(); timer.Dispose(); timer = null; } } catch { }
-        Close();
+        try { if (timer != null) { timer.Stop(); if (!reusable) timer.Dispose(); if (!reusable) timer = null; } } catch { }
+        if (reusable && !closingReusable)
+        {
+            Hide();
+            var finished = ReusableFinished;
+            if (finished != null) finished(this, EventArgs.Empty);
+        }
+        else Close();
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
@@ -2206,6 +2274,69 @@ class AbsorbFx : Form
         if (present) Present();
     }
 
+    // The drag is already on screen. Do not make its first visible acknowledgement wait for
+    // Shell icon/COM work: start a lightweight flight immediately, then swap in the real icons.
+    public void UpdateIcons(List<Image> sourceIcons, Image destinationIcon)
+    {
+        if (IsDisposed) { DisposeIcons(sourceIcons, destinationIcon); return; }
+        if (InvokeRequired)
+        {
+            try { BeginInvoke((Action<List<Image>, Image>)UpdateIcons, sourceIcons, destinationIcon); }
+            catch { DisposeIcons(sourceIcons, destinationIcon); }
+            return;
+        }
+        var oldIcons = icons;
+        var oldTarget = targetIcon;
+        icons = sourceIcons ?? new List<Image>();
+        targetIcon = destinationIcon;
+        if (clock.ElapsedMilliseconds > TotalMs) clock.Reset();
+        Draw(Math.Max(16, clock.ElapsedMilliseconds), true);
+        DisposeIcons(oldIcons, oldTarget);
+    }
+
+    public static Bitmap CreateDropPlaceholder(float scale)
+    {
+        int size = Math.Max(24, (int)(48 * scale));
+        var image = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(image))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var brush = new SolidBrush(Color.FromArgb(242, 238, 247, 255)))
+                g.FillEllipse(brush, 1, 1, size - 3, size - 3);
+            using (var pen = new Pen(Color.FromArgb(230, 94, 157, 225), Math.Max(2, size / 16f)))
+                g.DrawEllipse(pen, 2, 2, size - 5, size - 5);
+            using (var pen = new Pen(Color.FromArgb(255, 79, 139, 205), Math.Max(2, size / 14f)))
+            {
+                pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
+                g.DrawLine(pen, size * .32f, size * .5f, size * .68f, size * .5f);
+                g.DrawLine(pen, size * .5f, size * .32f, size * .5f, size * .68f);
+            }
+        }
+        return image;
+    }
+
+    public void CloseFromDrop()
+    {
+        if (IsDisposed) return;
+        try
+        {
+            if (!IsHandleCreated) { Close(); return; }
+            if (InvokeRequired) BeginInvoke((Action)Close); else Close();
+        }
+        catch { }
+    }
+
+    public void CancelForDrop()
+    {
+        if (reusable) Finish(); else CloseFromDrop();
+    }
+    public void DisposeReusable()
+    {
+        if (!reusable) { CloseFromDrop(); return; }
+        closingReusable = true;
+        Close();
+    }
+
     void Present()
     {
         try
@@ -2245,6 +2376,7 @@ class AbsorbFx : Form
             var blend = new Blend { Op = 0, Flags = 0, Alpha = 255, Format = 1 /*AC_SRC_ALPHA*/ };
             if (!UpdateLayeredWindow(Handle, IntPtr.Zero, ref pptDst, ref psize, memDc, ref pptSrc, 0, ref blend, 2 /*ULW_ALPHA*/))
                 HoverWatcher.Log("fx: UpdateLayeredWindow returned false");
+            else { Text = "absorb"; DropFeedbackWindow.NoteWatcherFrame(this); } // first actual presented frame
         }
         catch (Exception ex) { HoverWatcher.Log("fx: present: " + ex); }
     }
@@ -3188,7 +3320,44 @@ class FolderForm : Form, IGlassHost, IDecoHost
         }
         catch { }
     }
-    const int Cols = 8, MaxRows = 3;
+    const int MaxCols = 8, MaxRows = 3;
+    Rectangle CurrentWorkArea
+    {
+        get
+        {
+#if MOVETEST
+            if (WorkAreaOverrideForTest.HasValue) return WorkAreaOverrideForTest.Value;
+#endif
+            return Screen.FromPoint(Cursor.Position).WorkingArea;
+        }
+    }
+#if MOVETEST
+    public static Rectangle? WorkAreaOverrideForTest;
+#endif
+    int Cols
+    {
+        get
+        {
+            try
+            {
+                int available = CurrentWorkArea.Width - Px(34);
+                return Math.Max(2, Math.Min(MaxCols, available / Math.Max(1, TileW)));
+            }
+            catch { return MaxCols; }
+        }
+    }
+    int VisibleRowLimit
+    {
+        get
+        {
+            try
+            {
+                int available = CurrentWorkArea.Height - Px(88);
+                return Math.Max(1, Math.Min(MaxRows, available / Math.Max(1, TileH)));
+            }
+            catch { return MaxRows; }
+        }
+    }
 
     readonly string id, cfgPath, dataDir;
     string filePath;   // set when this folder is a .appfolder file (e.g. on the Desktop)
@@ -3524,6 +3693,17 @@ class FolderForm : Form, IGlassHost, IDecoHost
     // item that another instance deleted after this instance loaded it.
     List<Item> baselineItems = new List<Item>();
     readonly HashSet<string> removedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    HashSet<string> keepDesktopCache;
+    DateTime keepDesktopCacheUtc = DateTime.MinValue;
+    HashSet<string> KeepDesktopCached()
+    {
+        if (keepDesktopCache == null || (DateTime.UtcNow - keepDesktopCacheUtc).TotalSeconds > 2)
+        {
+            keepDesktopCache = KeepDesktopPaths();
+            keepDesktopCacheUtc = DateTime.UtcNow;
+        }
+        return keepDesktopCache;
+    }
 
     static Item CloneForMerge(Item it)
     {
@@ -3601,12 +3781,45 @@ class FolderForm : Form, IGlassHost, IDecoHost
         {
             PrepareItemIcon(it); if (IsHandleCreated) { pendingIcons.Remove(it); QueueIconLoad(it); }
         }
+        // Fold logical duplicates before ordering, while `merged` still contains the other
+        // writer's disk records. Doing it only after this merge would re-add the removed old link.
+        for (int i = merged.Count - 1; i > 0; i--)
+            for (int j = 0; j < i; j++)
+                if (SameLogicalEntry(merged[j], merged[i]))
+                {
+                    var keep = merged[j]; var duplicate = merged[i];
+                    if (PreferReplacementEntry(keep, duplicate))
+                    {
+                        string oldPath = keep.Path;
+                        foreach (var before in baselineItems)
+                            if (string.Equals(before.Path, oldPath, StringComparison.OrdinalIgnoreCase))
+                            { before.Path = duplicate.Path; before.Id = duplicate.Id; }
+                        keep.Path = duplicate.Path; keep.Id = duplicate.Id;
+                        if (!items.Contains(keep)) PrepareItemIcon(keep);
+                    }
+                    if (items.Contains(duplicate)) removedPaths.Add(duplicate.Path);
+                    merged.RemoveAt(i);
+                    break;
+                }
         // D5: keep the user's local ordering; disk-only arrivals append at the end.
         var previousItems = new List<Item>(items);
         var ordered = new List<Item>();
         foreach (var cur in items)
             foreach (var m in merged) if (SameItem(m, cur)) { ordered.Add(m); break; }
         foreach (var m in merged) if (!ordered.Exists(x => SameItem(x, m))) ordered.Add(m);
+        // A duplicate local item may have lost to a disk twin; keep the local object as the tile
+        // continuation where possible, but point it at the surviving path before ordering.
+        foreach (var prev in previousItems)
+        {
+            if (prev == null || ordered.Exists(x => ReferenceEquals(x, prev))) continue;
+            var survivor = merged.FirstOrDefault(x => x != null && SameLogicalEntry(x, prev));
+            if (survivor == null) continue;
+            int at = ordered.IndexOf(survivor);
+            if (at < 0) continue;
+            prev.Path = survivor.Path; prev.Id = survivor.Id;
+            prev.Label = survivor.Label;
+            ordered[at] = prev;
+        }
         // G155 (P2-30): dispose icons of local Item objects displaced by merged results.
         foreach (var prev in previousItems)
         {
@@ -3631,10 +3844,9 @@ class FolderForm : Form, IGlassHost, IDecoHost
     int fileChecks;
     // An app updater re-creates its Desktop shortcut even though the app already lives in a basket.
     // Absorb the re-created link into storage (overwriting the stored twin) so the same app never
-    // shows twice. Only touches links whose basename already has a stored twin referenced by a
-    // basket; unrelated Desktop items (and apps with no basket entry) are never touched.
-    // Desktop links the user explicitly wants kept on the desktop (REG_MULTI_SZ KeepDesktop).
-    // The absorber must never fold these, even when a fresh timestamp looks updater-like.
+    // Only stored links with a unique, strong identity match are folded; shortcut renames and
+    // versioned target changes no longer hide an updater's recreated link behind a basename gate.
+    // Unrelated Desktop items, apps with no basket entry, and KeepDesktop items are never touched.
     public static HashSet<string> KeepDesktopPaths()
     {
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -3666,7 +3878,78 @@ class FolderForm : Form, IGlassHost, IDecoHost
         try { return Path.GetFullPath(p); } catch { return p; }
     }
 
-    static bool ShortcutTargetMatches(string a, string b)
+    static readonly Regex VersionPathSegment = new Regex(@"(?i)(?:^v?|[-_. ]v?)\d+(?:\.\d+){0,3}(?:[-_.][0-9a-z]+)*$", RegexOptions.Compiled);
+
+    static bool VersionedInstallPathMatch(string a, string b)
+    {
+        try
+        {
+            if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return false;
+            string da = Path.GetDirectoryName(a), db = Path.GetDirectoryName(b);
+            if (da == null || db == null) return false;
+            var aa = da.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var bb = db.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (aa.Length != bb.Length) return false;
+            int differences = 0;
+            for (int i = 0; i < aa.Length; i++)
+            {
+                if (string.Equals(aa[i], bb[i], StringComparison.OrdinalIgnoreCase)) continue;
+                if (!VersionPathSegment.IsMatch(aa[i]) || !VersionPathSegment.IsMatch(bb[i])) return false;
+                differences++;
+            }
+            return differences > 0;
+        }
+        catch { return false; }
+    }
+
+    static bool SameExeProduct(string a, string b)
+    {
+        if (!File.Exists(a) || !File.Exists(b)) return false;
+        try
+        {
+            var va = FileVersionInfo.GetVersionInfo(a);
+            var vb = FileVersionInfo.GetVersionInfo(b);
+            string pa = (va.ProductName ?? "").Trim(), pb = (vb.ProductName ?? "").Trim();
+            string ca = (va.CompanyName ?? "").Trim(), cb = (vb.CompanyName ?? "").Trim();
+            return pa.Length > 0 && ca.Length > 0 &&
+                string.Equals(pa, pb, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(ca, cb, StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
+    }
+
+    sealed class CachedShortcut
+    {
+        public ShortcutDetails Details;
+        public DateTime WriteUtc;
+        public long Length;
+    }
+    static readonly Dictionary<string, CachedShortcut> shortcutReadCache = new Dictionary<string, CachedShortcut>(StringComparer.OrdinalIgnoreCase);
+    static readonly object shortcutReadCacheSync = new object();
+
+    static ShortcutDetails ReadShortcutCached(string path)
+    {
+        try
+        {
+            string full = Path.GetFullPath(path);
+            var fi = new FileInfo(full);
+            long length = fi.Exists ? fi.Length : -1;
+            DateTime stamp = fi.Exists ? fi.LastWriteTimeUtc : DateTime.MinValue;
+            lock (shortcutReadCacheSync)
+            {
+                CachedShortcut cached;
+                if (shortcutReadCache.TryGetValue(full, out cached) && cached.Length == length && cached.WriteUtc == stamp) return cached.Details;
+                if (shortcutReadCache.Count >= 256) shortcutReadCache.Clear();
+            }
+            ShortcutDetails details;
+            if (!TryReadShortcut(full, out details)) return null;
+            lock (shortcutReadCacheSync) shortcutReadCache[full] = new CachedShortcut { Details = details, Length = length, WriteUtc = stamp };
+            return details;
+        }
+        catch { return null; }
+    }
+
+    internal static bool ShortcutAppIdentityMatches(string a, string b)
     {
         try
         {
@@ -3678,14 +3961,180 @@ class FolderForm : Form, IGlassHost, IDecoHost
                 return !string.IsNullOrEmpty(ua) && string.Equals(ua, ub, StringComparison.OrdinalIgnoreCase);
             }
             if (!ea.Equals(".lnk", StringComparison.OrdinalIgnoreCase)) return false;
-            ShortcutDetails da, db;
-            if (!TryReadShortcut(a, out da) || !TryReadShortcut(b, out db)) return false;
-            string ta = NormalizeShortcutTarget(da.Target);
-            string tb = NormalizeShortcutTarget(db.Target);
-            return ta.Length > 0 && string.Equals(ta, tb, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(da.Arguments ?? "", db.Arguments ?? "", StringComparison.Ordinal);
+            ShortcutDetails da = ReadShortcutCached(a), db = ReadShortcutCached(b);
+            if (da == null || db == null) return false;
+            if (!string.Equals(da.Arguments ?? "", db.Arguments ?? "", StringComparison.Ordinal)) return false;
+            string ta = NormalizeShortcutTarget(da.Target), tb = NormalizeShortcutTarget(db.Target);
+            if (ta.Length == 0 || tb.Length == 0) return false;
+            string ia = (da.AppUserModelId ?? "").Trim(), ib = (db.AppUserModelId ?? "").Trim();
+            if (ia.Length > 0 && string.Equals(ia, ib, StringComparison.OrdinalIgnoreCase)) return true;
+            // Explicitly different application identities are never merged by target or version path.
+            if (ia.Length > 0 || ib.Length > 0) return false;
+            if (string.Equals(ta, tb, StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.Equals(Path.GetFileName(ta), Path.GetFileName(tb), StringComparison.OrdinalIgnoreCase)) return false;
+            if (!VersionedInstallPathMatch(ta, tb)) return false;
+            bool existsA = File.Exists(ta), existsB = File.Exists(tb);
+            if (existsA && existsB) return SameExeProduct(ta, tb);
+            // If the updater removed the old executable, product metadata is no longer available.
+            // Accept only a fresh replacement plus the exact same exe name and version-only path delta.
+            if (existsA == existsB) return false;
+            string replacement = existsA ? a : b;
+            return File.Exists(replacement) && (DateTime.UtcNow - File.GetLastWriteTimeUtc(replacement)).TotalHours <= 24;
         }
         catch { return false; }
+    }
+
+    static bool ShortcutTargetMatches(string a, string b)
+    {
+        return ShortcutAppIdentityMatches(a, b);
+    }
+
+    static bool SameLogicalEntry(Item a, Item b)
+    {
+        if (SameItem(a, b)) return true;
+        return a != null && b != null && !Native.IsUrl(a.Path) && !Native.IsUrl(b.Path) &&
+            ShortcutAppIdentityMatches(a.Path, b.Path);
+    }
+
+    static bool EntryLaunchable(Item it)
+    {
+        if (it == null) return false;
+        if (Native.IsUrl(it.Path)) return true;
+        if (!it.Path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return File.Exists(it.Path) || Directory.Exists(it.Path);
+        try
+        {
+            ProcessStartInfo psi; string kind, resolved;
+            return TryShortcutStartInfo(it.Path, false, out psi, out kind, out resolved);
+        }
+        catch { return false; }
+    }
+
+    static bool PreferReplacementEntry(Item existing, Item incoming)
+    {
+        if (existing == null || incoming == null) return false;
+        bool replace = !EntryLaunchable(existing) && EntryLaunchable(incoming);
+        if (!replace && !string.Equals(existing.Path, incoming.Path, StringComparison.OrdinalIgnoreCase))
+        {
+            ShortcutDetails before, after;
+            if (TryReadShortcut(existing.Path, out before) && TryReadShortcut(incoming.Path, out after) &&
+                !string.Equals(NormalizeShortcutTarget(before.Target), NormalizeShortcutTarget(after.Target), StringComparison.OrdinalIgnoreCase))
+                replace = EntryLaunchable(incoming);
+        }
+        return replace;
+    }
+
+    void RefreshItemAfterReplacement(Item it)
+    {
+        if (it == null) return;
+        pendingIcons.Remove(it);
+        if (it.Icon != null)
+        {
+            var old = it.Icon; it.Icon = null;
+            if (!items.Any(x => x != null && !ReferenceEquals(x, it) && ReferenceEquals(x.Icon, old))) { try { old.Dispose(); } catch { } }
+        }
+        PrepareItemIcon(it);
+        if (IsHandleCreated) QueueIconLoad(it);
+    }
+
+    void CollapseLogicalEntries()
+    {
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (items[i] == null) continue;
+            for (int j = items.Count - 1; j > i; j--)
+            {
+                Item incoming = items[j], existing = items[i];
+                if (incoming == null || !SameLogicalEntry(existing, incoming)) continue;
+                // Version/AUMID matches intentionally prefer the updater's current shortcut. An exact
+                // target match keeps the first entry (and its physical file) for re-drop stability.
+                bool replace = PreferReplacementEntry(existing, incoming);
+                if (replace)
+                {
+                    existing.Path = incoming.Path; existing.Id = incoming.Id;
+                    RefreshItemAfterReplacement(existing);
+                }
+                removedPaths.Add(incoming.Path);
+                items.RemoveAt(j);
+                ReleaseRemovedItemIcon(incoming);
+                HoverWatcher.Log("dedup: collapsed same application " + incoming.Path + " -> " + existing.Path);
+            }
+        }
+    }
+
+    static string DedupBackupRoot()
+    {
+        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Prysm Folder", "dedup-backup");
+#if MOVETEST
+        if (!string.IsNullOrEmpty(Mover.DedupBackupOverrideForTest)) dir = Mover.DedupBackupOverrideForTest;
+#endif
+        Directory.CreateDirectory(dir, Mover.PrivateDirSecurity());
+        return dir;
+    }
+
+    static string BackupDesktopLink(string path, out string error)
+    {
+        error = null;
+        try
+        {
+            string dir = Path.Combine(DedupBackupRoot(), DateTime.UtcNow.ToString("yyyyMMdd"));
+            Directory.CreateDirectory(dir, Mover.PrivateDirSecurity());
+            string dest = Path.Combine(dir, Guid.NewGuid().ToString("N") + "-" + Path.GetFileName(path));
+            File.Copy(path, dest, false);
+            if (!Mover.HardenPrivateFile(dest)) { error = "backup ACL"; return null; }
+            using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var output = new FileStream(dest, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                if (input.Length != output.Length) { error = "backup length"; return null; }
+                var a = new byte[8192]; var b = new byte[8192]; int read;
+                while ((read = input.Read(a, 0, a.Length)) > 0)
+                {
+                    if (output.Read(b, 0, read) != read) { error = "backup readback"; return null; }
+                    for (int i = 0; i < read; i++) if (a[i] != b[i]) { error = "backup content"; return null; }
+                }
+            }
+            return dest;
+        }
+        catch (Exception ex) { error = ex.GetType().Name; return null; }
+    }
+
+    // A shared-Desktop updater link can be written by an elevated installer. Never overwrite or
+    // remove it until a verified private backup exists. On any failure both original links stay.
+    static bool FoldDesktopLinkWithBackup(string desktop, string stored, out string error)
+    {
+        error = null;
+        string backup = BackupDesktopLink(desktop, out error);
+        if (backup == null) return false;
+        string staged = stored + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            ShortcutDetails before = ReadShortcutCached(desktop), after = ReadShortcutCached(stored);
+            bool sameLaunch = before != null && after != null &&
+                string.Equals(NormalizeShortcutTarget(before.Target), NormalizeShortcutTarget(after.Target), StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(before.Arguments ?? "", after.Arguments ?? "", StringComparison.Ordinal);
+            if (!sameLaunch)
+            {
+                File.Copy(desktop, staged, true);
+                ReplaceWithRecovery(staged, stored);
+            }
+            // The desktop original remains recoverable from the verified private backup.
+#if MOVETEST
+            if (Mover.FailDesktopDeleteForTest) { Mover.FailDesktopDeleteForTest = false; throw new UnauthorizedAccessException("probe denied shared desktop delete"); }
+#endif
+            File.Delete(desktop);
+            Native.NotifyMoved(desktop, stored);
+            lock (shortcutReadCacheSync) { shortcutReadCache.Remove(desktop); shortcutReadCache.Remove(stored); }
+            HoverWatcher.Log("absorb: desktop duplicate folded with backup " + desktop + " backup=" + backup);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.GetType().Name + ": " + ex.Message;
+            // If removal failed after replacement, the old desktop file is still present and the
+            // verified backup remains. Do not claim convergence or attempt elevation.
+            HoverWatcher.Log("absorb: fold failed; backup retained " + desktop + " " + error);
+            return false;
+        }
+        finally { if (File.Exists(staged)) { try { File.Delete(staged); } catch { } } }
     }
 
     public static void AbsorbRecreatedDesktopShortcuts()
@@ -3693,33 +4142,44 @@ class FolderForm : Form, IGlassHost, IDecoHost
         if (!Settings.AutoAbsorb) return;
         try
         {
-            // G151: only the user's own Desktop is absorbed. The shared Desktop is read-only for
-            // this app: its links are never folded into private storage or deleted.
-            var roots = new List<string> { Environment.GetFolderPath(Environment.SpecialFolder.Desktop) };
-            var twins = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            // Explorer merges the personal and shared Desktop namespaces. A stored app may be
+            // recreated in either directory, so discover baskets and updater links across both.
+            var roots = new List<string> { Mover.UserDesktopDir(), Mover.CommonDesktopDirForDedup() };
+            var storedLinks = new List<string>();
+            bool scanFailed;
+            var baskets = new List<string>();
             foreach (var root in roots)
             {
                 if (!Directory.Exists(root)) continue;
-                foreach (var f in Directory.GetFiles(root, "*.appfolder"))
+                foreach (var f in Directory.GetFiles(root, "*.appfolder")) if (!baskets.Contains(f, StringComparer.OrdinalIgnoreCase)) baskets.Add(f);
+            }
+            foreach (var f in ReadNonDesktopKnownBaskets(out scanFailed)) if (!baskets.Contains(f, StringComparer.OrdinalIgnoreCase)) baskets.Add(f);
+            foreach (var f in baskets)
+            {
+                var basketLines = ConfigLines(f);
+                if (basketLines == null) { HoverWatcher.Log("absorb: unreadable basket skipped " + f); continue; }
+                foreach (var line in basketLines)
                 {
-                    var basketLines = ConfigLines(f);
-                    if (basketLines == null) { HoverWatcher.Log("absorb: unreadable basket skipped " + f); continue; }
-                    foreach (var line in basketLines)
-                    {
-                        if (!line.StartsWith("item=", StringComparison.OrdinalIgnoreCase)) continue;
-                        var p = (line.Substring(5).Split('|'))[0];
-                        // Only files physically owned in Prysm storage may be overwritten. A
-                        // reference-only item in Documents/Start Menu is never an absorb target.
-                        if (string.IsNullOrEmpty(p) || Mover.IsDesktopItem(p) || !Mover.IsStored(p) || !File.Exists(p)) continue;
-                        string basketKey = Path.GetFileNameWithoutExtension(p);
-                        List<string> candidatePaths;
-                        if (!twins.TryGetValue(basketKey, out candidatePaths)) twins[basketKey] = candidatePaths = new List<string>();
-                        if (!candidatePaths.Contains(p, StringComparer.OrdinalIgnoreCase)) candidatePaths.Add(p);
-                    }
+                    if (!line.StartsWith("item=", StringComparison.OrdinalIgnoreCase)) continue;
+                    var p = (line.Substring(5).Split('|'))[0];
+                    if (string.IsNullOrEmpty(p) || Mover.IsDesktopItem(p) || !Mover.IsStored(p) || !File.Exists(p)) continue;
+                    if (!storedLinks.Contains(p, StringComparer.OrdinalIgnoreCase)) storedLinks.Add(p);
                 }
             }
-            if (twins.Count == 0) return;
             var keep = KeepDesktopPaths();
+            var referencedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool referenceUnknown = false;
+            foreach (var basket in baskets)
+            {
+                var lines = ConfigLines(basket);
+                if (lines == null) { referenceUnknown = true; continue; }
+                foreach (var line in lines)
+                    if (line.StartsWith("item=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string p = (line.Substring(5).Split('|'))[0];
+                        if (!string.IsNullOrEmpty(p)) referencedPaths.Add(p);
+                    }
+            }
             foreach (var root in roots)
             {
                 if (!Directory.Exists(root)) continue;
@@ -3727,12 +4187,11 @@ class FolderForm : Form, IGlassHost, IDecoHost
                 {
                     var ext = Path.GetExtension(f);
                     if (!ext.Equals(".lnk", StringComparison.OrdinalIgnoreCase) && !ext.Equals(".url", StringComparison.OrdinalIgnoreCase)) continue;
-                    List<string> candidates;
-                    if (!twins.TryGetValue(Path.GetFileNameWithoutExtension(f), out candidates)) continue;
-                    // only fold links an installer/updater just rewrote; a user's older desktop
-                    // icon (e.g. one they asked to keep) must never be auto-removed
+                    List<string> candidates = storedLinks;
                     if (keep.Contains(f)) continue;
-                    if ((DateTime.Now - File.GetLastWriteTime(f)).TotalMinutes > 10) continue;
+                    // A stored twin is explicit ownership: once its application identity matches,
+                    // fold the redundant Desktop entry even if the updater wrote it hours ago.
+                    // KeepDesktop remains an explicit opt-out.
                     string twin = null;
                     int matchCount = 0;
                     foreach (var candidate in candidates)
@@ -3745,19 +4204,47 @@ class FolderForm : Form, IGlassHost, IDecoHost
                     if (matchCount != 1) { HoverWatcher.Log("absorb: no unique matching target; shortcut kept " + f + " matches=" + matchCount); continue; }
                     // Baskets may reference this desktop link directly (e.g. a formerly protected
                     // reference). Absorbing it would delete the physical target they point at.
-                    int desktopRef = ReferenceStateElsewhere("", f);
+                    int desktopRef = referencedPaths.Contains(f) ? 1 : referenceUnknown ? ReferenceStateElsewhere("", f) : 0;
                     if (desktopRef != 0) { HoverWatcher.Log("absorb: desktop link still referenced by a basket; kept " + f + " state=" + desktopRef); continue; }
-                    string absorbTmp = twin + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                    try
+                    string foldError;
+                    if (FoldDesktopLinkWithBackup(f, twin, out foldError))
                     {
-                        File.Copy(f, absorbTmp, true);
-                        ReplaceWithRecovery(absorbTmp, twin);
-                        File.Delete(f);
-                        Native.NotifyMoved(f, twin);
                         HoverWatcher.Log("absorb: updater-recreated desktop link folded into storage " + Path.GetFileName(f));
                     }
-                    catch (Exception ex) { HoverWatcher.Log("absorb: failed " + f + " " + ex.GetType().Name); }
-                    finally { if (!File.Exists(twin) && File.Exists(absorbTmp)) { try { File.Move(absorbTmp, twin); } catch { } } }
+                    else HoverWatcher.Log("absorb: failed " + f + " " + foldError);
+                }
+            }
+            // Also collapse a duplicate shown by Explorer's merged personal+shared namespace when
+            // no basket owns it yet. Keep the personal copy when possible; never use name alone.
+            var desktopLinks = new List<string>();
+            foreach (var root in roots)
+                if (Directory.Exists(root))
+                    foreach (var f in Directory.GetFiles(root))
+                    {
+                        string ext = Path.GetExtension(f);
+                        if (ext.Equals(".lnk", StringComparison.OrdinalIgnoreCase) || ext.Equals(".url", StringComparison.OrdinalIgnoreCase)) desktopLinks.Add(f);
+                    }
+            var keepDesktop = KeepDesktopPaths();
+            for (int i = 0; i < desktopLinks.Count; i++)
+            {
+                string a = desktopLinks[i];
+                if (!File.Exists(a) || keepDesktop.Contains(a) || (referencedPaths.Contains(a) ? 1 : referenceUnknown ? ReferenceStateElsewhere("", a) : 0) != 0) continue;
+                for (int j = i + 1; j < desktopLinks.Count; j++)
+                {
+                    string b = desktopLinks[j];
+                    if (!File.Exists(b) || keepDesktop.Contains(b) || (referencedPaths.Contains(b) ? 1 : referenceUnknown ? ReferenceStateElsewhere("", b) : 0) != 0) continue;
+                    if (!ShortcutAppIdentityMatches(a, b)) continue;
+                    string survivor = Mover.IsUserDesktopItem(a) ? a : Mover.IsUserDesktopItem(b) ? b : a;
+                    string duplicate = survivor == a ? b : a;
+                    // A personal+shared Desktop pair is the same Explorer entry shown twice. Exact
+                    // target/AUMID evidence is sufficient regardless of age; unrelated older links
+                    // elsewhere are never auto-folded by this path.
+                    bool crossDesktop = Mover.IsCommonDesktopPath(a) != Mover.IsCommonDesktopPath(b);
+                    if (!crossDesktop && (DateTime.Now - File.GetLastWriteTime(duplicate)).TotalMinutes > 10) continue;
+                    string error;
+                    if (FoldDesktopLinkWithBackup(duplicate, survivor, out error))
+                        HoverWatcher.Log("absorb: merged shared/personal duplicate " + duplicate + " -> " + survivor);
+                    else HoverWatcher.Log("absorb: shared/personal duplicate retained " + duplicate + " " + error);
                 }
             }
         }
@@ -3833,6 +4320,19 @@ class FolderForm : Form, IGlassHost, IDecoHost
                 }
             }
             if (alreadyHave) continue;
+            var logical = items.FirstOrDefault(cur => cur != null && SameLogicalEntry(cur, it));
+            if (logical != null)
+            {
+                if (PreferReplacementEntry(logical, it))
+                {
+                    string oldPath = logical.Path;
+                    logical.Path = it.Path; logical.Id = it.Id;
+                    removedPaths.Add(oldPath);
+                    RefreshItemAfterReplacement(logical);
+                }
+                baselineItems.AddRange(SnapshotForMerge(new List<Item> { it }));
+                continue;
+            }
             PrepareItemIcon(it);
             items.Add(it);
             QueueIconLoad(it);
@@ -4137,9 +4637,8 @@ class FolderForm : Form, IGlassHost, IDecoHost
         {
             var d = items[i];
             if (d == null || !Mover.IsDesktopItem(d.Path)) continue;
-            if (KeepDesktopPaths().Contains(d.Path)) continue;   // G124: user-owned desktop copies are never collapsed
-            string bn = Path.GetFileNameWithoutExtension(d.Path);
-            bool twin = items.Exists(x => x != null && !Mover.IsDesktopItem(x.Path) && string.Equals(Path.GetFileNameWithoutExtension(x.Path), bn, StringComparison.OrdinalIgnoreCase) &&
+            if (KeepDesktopCached().Contains(d.Path)) continue;   // G124: user-owned desktop copies are never collapsed
+            bool twin = items.Exists(x => x != null && !Mover.IsDesktopItem(x.Path) &&
                 ((!string.IsNullOrEmpty(d.Id) && string.Equals(d.Id, x.Id, StringComparison.OrdinalIgnoreCase)) || ShortcutTargetMatches(d.Path, x.Path)));
             if (twin) { items.RemoveAt(i); ReleaseRemovedItemIcon(d); changed = true; HoverWatcher.Log("load: collapse desktop dup " + d.Path); }
         }
@@ -5231,7 +5730,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
         finally { try { newGrid.ResumeLayout(); } catch { } view.ResumeLayout(); }
 
         int rows = Math.Max(1, (n + Cols - 1) / Cols);
-        int visRows = Math.Min(rows, MaxRows);
+        int visRows = Math.Min(rows, VisibleRowLimit);
         int pad = Px(14), head = Px(56), btn = Px(28);
         // the grid holds the whole content; the viewport clips it, so a scroll moves ONE control
         view.SetBounds(pad, head, Cols * TileW, visRows * TileH);
@@ -6423,23 +6922,66 @@ class FolderForm : Form, IGlassHost, IDecoHost
     bool DropFilesCore(string[] fp, int at, out DragDropEffects plannedEffect)
     {
         plannedEffect = DropEffectForPaths(fp);
-        var before = new List<Item>(items);
+        // Start the visual flight before synchronous file/COM/config work. It is a pending drop
+        // indication, not a success claim; a failed transaction gets no committed tile/effect.
+        var feedback = PlayAbsorb(new List<string>(fp));
         bool added = AddPaths(fp, at);
-        if (!added) return false;
-        var committed = new List<string>();
-        foreach (var it in items) if (!before.Contains(it)) committed.Add(it.Path);
-        PlayAbsorb(committed);
+        if (!added) { if (feedback != null) feedback.Cancel(); return false; }
         return true;
     }
 
     // the same "into the basket" flight the Desktop-icon drop plays, for drops on the open panel
-    void PlayAbsorb(List<string> paths)
+    internal sealed class DropFeedback
     {
-        if (paths == null || paths.Count == 0) return;
-        Point start = Cursor.Position;
-        Point dropAt = view.PointToScreen(new Point(view.Width / 2, view.Height / 2));
-        string target = filePath;
-        var worker = new Thread(delegate()
+        readonly object sync = new object();
+        readonly Thread worker;
+        readonly string target;
+        readonly string[] paths;
+        public event EventHandler Done;
+        internal event Action<AbsorbFx> WindowCreated;
+        public bool IsCompleted { get; private set; }
+        AbsorbFx fx;
+        bool cancelled;
+        public readonly DateTime StartedUtc = DateTime.UtcNow;
+        public DropFeedback(Point start, Point dropAt, string target, IEnumerable<string> paths)
+        {
+            this.target = target;
+            this.paths = paths == null ? new string[0] : new List<string>(paths).ToArray();
+            worker = new Thread(delegate()
+            {
+                try
+                {
+                    HoverWatcher.Log("drop feedback: thread started");
+                    var placeholder = new List<Image> { AbsorbFx.CreateDropPlaceholder(GlobalS) };
+                    var context = new ApplicationContext();
+                    AbsorbFx.Play(start, dropAt, placeholder, null, false, Created,
+                        new Rectangle(dropAt.X - 32, dropAt.Y - 32, 64, 64));
+                    AbsorbFx current;
+                    lock (sync) current = fx;
+                    if (current != null) current.FormClosed += (s, e) => context.ExitThread();
+                    Application.Run(context);
+                    lock (sync) IsCompleted = true;
+                    var done = Done;
+                    if (done != null) done(this, EventArgs.Empty);
+                }
+                catch (Exception ex) { HoverWatcher.Log("drop feedback: " + ex.Message); }
+            }) { IsBackground = true, Name = "prysm-drop-feedback" };
+            try { worker.SetApartmentState(ApartmentState.STA); } catch { }
+            worker.Start();
+        }
+        void Created(AbsorbFx value)
+        {
+            bool close;
+            lock (sync) { fx = value; close = cancelled; }
+            if (close) { value.CloseFromDrop(); return; }
+            var created = WindowCreated;
+            if (created != null) created(value);
+            if (string.IsNullOrEmpty(target) || paths.Length == 0) return;
+            var loader = new Thread(LoadIcons) { IsBackground = true, Name = "prysm-drop-icon-load" };
+            try { loader.SetApartmentState(ApartmentState.STA); } catch { }
+            loader.Start();
+        }
+        void LoadIcons()
         {
             var icons = new List<Image>();
             Image targetIcon = null;
@@ -6447,15 +6989,36 @@ class FolderForm : Form, IGlassHost, IDecoHost
             {
                 foreach (var p in paths) { try { var ic = Native.GetIcon(Native.LongPath(p)); if (ic != null) icons.Add(ic); } catch { } }
                 try { targetIcon = Native.GetIcon(target); } catch { }
-                if (icons.Count == 0) { if (targetIcon != null) targetIcon.Dispose(); return; }
-                AbsorbFx.Play(start, dropAt, icons, targetIcon, true);
-                icons = null;   // the FX window owns and disposes them from here
+                if (icons.Count == 0) icons.Add(AbsorbFx.CreateDropPlaceholder(GlobalS));
+                lock (sync)
+                {
+                    if (cancelled || fx == null) return;
+                    fx.UpdateIcons(icons, targetIcon);
+                    icons = null; targetIcon = null;
+                }
             }
-            catch (Exception ex) { HoverWatcher.Log("panel absorb: " + ex.Message); }
-            finally { if (icons != null) foreach (var im in icons) { try { if (im != null) im.Dispose(); } catch { } } }
-        }) { IsBackground = true, Name = "prysm-panel-absorb" };
-        try { worker.SetApartmentState(ApartmentState.STA); } catch { }
-        worker.Start();
+            catch (Exception ex) { HoverWatcher.Log("drop icon load: " + ex.Message); }
+            finally
+            {
+                if (icons != null) foreach (var im in icons) { try { if (im != null) im.Dispose(); } catch { } }
+                if (targetIcon != null) targetIcon.Dispose();
+            }
+        }
+        public void Cancel()
+        {
+            AbsorbFx value;
+            lock (sync) { cancelled = true; value = fx; }
+            if (value != null) value.CloseFromDrop();
+        }
+        public void Join(int ms) { try { if (!worker.Join(ms)) HoverWatcher.Log("drop: feedback join timeout"); } catch { } }
+    }
+
+    DropFeedback PlayAbsorb(List<string> paths)
+    {
+        if (paths == null || paths.Count == 0) return null;
+        Point start = Cursor.Position;
+        Point dropAt = view.PointToScreen(new Point(view.Width / 2, view.Height / 2));
+        return new DropFeedback(start, dropAt, filePath, paths);
     }
 #if MOVETEST
     public int LastPanelPlannedEffectForTest = -1;
@@ -6545,7 +7108,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
                 if (Mover.IsUserDesktopItem(p))
                 {
                     // G123: user-owned desktop shortcuts (keep-list) must never be moved or folded.
-                    if (KeepDesktopPaths().Contains(p)) { HoverWatcher.Log("drop: keep-listed desktop item left in place " + p); LastDroppedPath = p; LastDroppedNew = false; continue; }
+                    if (KeepDesktopCached().Contains(p)) { HoverWatcher.Log("drop: keep-listed desktop item left in place " + p); LastDroppedPath = p; LastDroppedNew = false; continue; }
                     string healed = Mover.IntoStorage(p);
                     if (healed != null) { dup.Path = healed; dup.Id = FileTracker.IdOf(healed); movedBack.Add(new KeyValuePair<string, string>(p, healed)); if (!OpJournal.Move(journal, filePath ?? cfgPath, p, healed) && !OpJournal.Suppress) { ok = false; operationFailed = true; } HoverWatcher.Log("drop: healed stale entry " + p + " -> " + healed); }
                     else { ok = false; operationFailed = true; HoverWatcher.Log("drop: duplicate, move failed " + p); }
@@ -6582,9 +7145,19 @@ class FolderForm : Form, IGlassHost, IDecoHost
                 }            }
             removedPaths.Remove(q);
             var finalItem = new Item { Path = q, Id = FileTracker.IdOf(q) };
-            if (items.Exists(x => SameEntry(x, finalItem)))
+            if (items.Exists(x => SameLogicalEntry(x, finalItem)))
             {
-                var existing = items.Find(x => SameEntry(x, finalItem));
+                var existing = items.Find(x => SameLogicalEntry(x, finalItem));
+                ShortcutDetails oldDetails, newDetails;
+                bool oldOk = TryReadShortcut(existing.Path, out oldDetails), newOk = TryReadShortcut(finalItem.Path, out newDetails);
+                bool updatedTarget = oldOk && newOk && !string.Equals(NormalizeShortcutTarget(oldDetails.Target), NormalizeShortcutTarget(newDetails.Target), StringComparison.OrdinalIgnoreCase);
+                if (updatedTarget && EntryLaunchable(finalItem))
+                {
+                    removedPaths.Add(existing.Path);
+                    existing.Path = finalItem.Path; existing.Id = finalItem.Id;
+                    RefreshItemAfterReplacement(existing);
+                }
+                else if (Mover.IsStored(finalItem.Path)) { items.Add(finalItem); CollapseLogicalEntries(); }
                 LastDroppedPath = existing == null ? q : existing.Path;
                 LastDroppedNew = false;
                 HoverWatcher.Log("drop: duplicate after move " + q);
@@ -6825,6 +7398,63 @@ class FolderForm : Form, IGlassHost, IDecoHost
 
 #if MOVETEST
     public bool TestAddPaths(string[] paths) { return AddPaths(new List<string>(paths), -1); }   // G120 no-mouse drop probe
+    public string TestLayoutProbe()
+    {
+        var report = new StringBuilder();
+        float previous = S;
+        try
+        {
+            foreach (float scale in new[] { 1f, 1.25f, 1.5f })
+                foreach (var area in new[] { new Rectangle(0, 0, 1920, 1080), new Rectangle(0, 0, 800, 600), new Rectangle(0, 0, 480, 720) })
+                {
+                    S = scale; WorkAreaOverrideForTest = area; Rebuild();
+                    bool fit = ClientSize.Width <= area.Width && ClientSize.Height <= area.Height;
+                    bool header = titleBox.Left >= 0 && titleBox.Right <= gearBtn.Left && gearBtn.Right <= closeBtn.Left && closeBtn.Right <= ClientSize.Width;
+                    bool tiles = true;
+                    foreach (Tile tile in grid.Controls.OfType<Tile>())
+                        if (tile.Left < 0 || tile.Top < 0 || tile.Right > grid.Width || tile.Bottom > grid.Height || tile.Width != TileW || tile.Height != TileH) tiles = false;
+                    report.AppendLine("scale=" + scale + " area=" + area.Width + "x" + area.Height + " cols=" + Cols + " rows=" + VisibleRowLimit + " fit=" + fit + " header=" + header + " tiles=" + tiles);
+                }
+        }
+        finally { S = previous; WorkAreaOverrideForTest = null; Rebuild(); }
+        return report.ToString();
+    }
+    public string TestPerformanceProbe(string shortcut)
+    {
+        var report = new StringBuilder();
+        var sw = Stopwatch.StartNew();
+        for (int i = 0; i < 30; i++) { var d = ReadShortcutCached(shortcut); if (d == null) return "cache_read=False\r\n"; }
+        report.AppendLine("cache_30_ms=" + sw.ElapsedMilliseconds);
+        TestClearShortcutCache();
+        sw.Restart(); for (int i = 0; i < 30; i++) { ShortcutDetails d; TryReadShortcut(shortcut, out d); }
+        report.AppendLine("uncached_30_ms=" + sw.ElapsedMilliseconds);
+        return report.ToString();
+    }
+    public bool TestLaunchExisting(string path)
+    {
+        var it = items.Find(x => x != null && string.Equals(x.Path, path, StringComparison.OrdinalIgnoreCase));
+        if (it == null) return false;
+        StartResolvedLaunch(it);
+        return true;
+    }
+    public static void TestAbsorbFixture() { AbsorbRecreatedDesktopShortcuts(); }
+    public void TestWriteConfigWithIncoming(string incoming)
+    {
+        var lines = new List<string> { "title=dedup-merge" };
+        foreach (var it in items) lines.Add(ItemLine(it));
+        var itNew = ParseItem(incoming);
+        if (itNew != null) lines.Add(ItemLine(itNew));
+        WriteFolderConfigOnly(filePath, string.Join("\r\n", lines.ToArray()) + "\r\n");
+    }
+    public static void TestUseDesktopStorage(string desktop, string storage, string common)
+    {
+        Mover.UserDesktopOverrideForTest = desktop;
+        Mover.StorageOverrideForTest = storage;
+        Mover.CommonDesktopOverrideForTest = common;
+    }
+    public static void TestUseDedupBackup(string backup) { Mover.DedupBackupOverrideForTest = backup; }
+    public static bool TestFoldDesktopLink(string desktop, string stored, out string error) { return FoldDesktopLinkWithBackup(desktop, stored, out error); }
+    public static void TestClearShortcutCache() { lock (shortcutReadCacheSync) shortcutReadCache.Clear(); }
     public string TxMutexNameForTest() { return SaveMutexName(); }
     public static bool TestRefreshBasket(string f) { return RefreshBasketFile(f); }
     public static bool TestShortcutTargets(string a, string b) { return ShortcutTargetMatches(a, b); }
@@ -7551,6 +8181,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
         public string Target = "";
         public string Arguments = "";
         public string WorkingDirectory = "";
+        public string AppUserModelId = "";
         public string Error = "";
     }
 
@@ -7581,6 +8212,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
                 {
                     details.Target = ComText(item.GetType().InvokeMember("ExtendedProperty", System.Reflection.BindingFlags.InvokeMethod, null, item, new object[] { "System.Link.TargetParsingPath" }));
                     details.Arguments = ComText(item.GetType().InvokeMember("ExtendedProperty", System.Reflection.BindingFlags.InvokeMethod, null, item, new object[] { "System.Link.Arguments" }));
+                    details.AppUserModelId = ComText(item.GetType().InvokeMember("ExtendedProperty", System.Reflection.BindingFlags.InvokeMethod, null, item, new object[] { "System.AppUserModel.ID" })).Trim();
                 }
             }
             Type wshType = Type.GetTypeFromProgID("WScript.Shell");
@@ -10101,11 +10733,179 @@ class GlassBackdrop : Form
 // Background helper (starts with Windows): when the pointer rests on an App Folder on the
 // Desktop for a moment, opens it. Reads which Desktop icon is under the pointer straight from the
 // Desktop's icon list (UI Automation can't see those icons on current Windows 11 builds).
+// Receives only an operation id from the in-proc shell handler, never a success claim.
+sealed class DropFeedbackWindow : NativeWindow, IDisposable
+{
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SetProp(IntPtr hwnd, string name, IntPtr value);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr RemoveProp(IntPtr hwnd, string name);
+    [DllImport("user32.dll")] static extern bool PostThreadMessage(uint threadId, uint msg, IntPtr w, IntPtr l);
+#if MOVETEST
+    public static int PresentedForTest;
+#endif
+    const string WindowClass = "PrysmFolder.DropFeedback";
+    const uint WmShutdown = 0x8001;
+    static readonly IntPtr Accepted = new IntPtr(0x50525953);
+    readonly uint beginMessage, endMessage, claimMessage, releaseMessage;
+    readonly object sync = new object();
+    readonly Thread thread;
+    readonly ManualResetEvent ready = new ManualResetEvent(false);
+    string pendingId;
+    bool claimed, shuttingDown;
+    AbsorbFx reusableFx;
+    System.Windows.Forms.Timer expire;
+#if MOVETEST
+    public bool IsBusyForTest { get { lock (sync) return pendingId != null; } }
+#endif
+    public DropFeedbackWindow()
+    {
+        beginMessage = HoverWatcher.RegisterWindowMessage("PrysmFolder.DropFeedback.Begin");
+        endMessage = HoverWatcher.RegisterWindowMessage("PrysmFolder.DropFeedback.End");
+        claimMessage = HoverWatcher.RegisterWindowMessage("PrysmFolder.DropFeedback.Claim");
+        releaseMessage = HoverWatcher.RegisterWindowMessage("PrysmFolder.DropFeedback.Release");
+        thread = new Thread(MessageLoop) { IsBackground = true, Name = "prysm-drop-feedback-receiver" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        if (!ready.WaitOne(3000)) throw new InvalidOperationException("drop feedback receiver did not start");
+    }
+    void MessageLoop()
+    {
+        try
+        {
+            CreateHandle(new CreateParams { ClassName = null, Caption = WindowClass, Style = 0 });
+            var placeholder = new List<Image> { AbsorbFx.CreateDropPlaceholder(FolderForm.GlobalS) };
+            reusableFx = new AbsorbFx(new Point(-30000, -30000), new Rectangle(-29968, -29968, 64, 64), placeholder, null);
+            SetProp(reusableFx.Handle, "PrysmFolder.FeedbackPending", new IntPtr(1));
+            reusableFx.PrepareReusable();
+            reusableFx.ReusableFinished += (s, e) =>
+            {
+                lock (sync) { pendingId = null; claimed = false; }
+                if (expire != null) expire.Stop();
+                SetProp(reusableFx.Handle, "PrysmFolder.FeedbackPending", new IntPtr(1));
+            };
+            expire = new System.Windows.Forms.Timer { Interval = 15000 };
+            expire.Tick += (s, e) => CancelPending();
+            ready.Set();
+            Application.Run();
+        }
+        catch (Exception ex) { HoverWatcher.Log("drop receiver: " + ex.Message); ready.Set(); }
+    }
+    internal static void NoteWatcherFrame(AbsorbFx fx)
+    {
+        if (RemoveProp(fx.Handle, "PrysmFolder.FeedbackPending") != IntPtr.Zero)
+        {
+            SetProp(fx.Handle, "PrysmFolder.FeedbackPresented", new IntPtr(1));
+#if MOVETEST
+            PresentedForTest++;
+            HoverWatcher.Log("feedback: presented tick=" + Environment.TickCount);
+#endif
+        }
+    }
+    static string OperationId(IntPtr first, IntPtr second)
+    {
+        var bytes = new byte[16];
+        Array.Copy(BitConverter.GetBytes(first.ToInt64()), 0, bytes, 0, 8);
+        Array.Copy(BitConverter.GetBytes(second.ToInt64()), 0, bytes, 8, 8);
+        return new Guid(bytes).ToString("N");
+    }
+    IntPtr Begin(IntPtr first, IntPtr second)
+    {
+        lock (sync)
+        {
+            if (pendingId != null) return IntPtr.Zero;
+            pendingId = OperationId(first, second);
+            reusableFx.RestartDropAt(Cursor.Position);
+        }
+        expire.Start();
+        HoverWatcher.Log("drop: watcher feedback started");
+        return Accepted;
+    }
+    void CancelPending()
+    {
+        lock (sync)
+        {
+            if (claimed || pendingId == null) return;
+            pendingId = null;
+        }
+        expire.Stop();
+        reusableFx.CancelForDrop();
+    }
+    IntPtr Claim(IntPtr first, IntPtr second)
+    {
+        lock (sync)
+        {
+            if (claimed || pendingId != OperationId(first, second)) return IntPtr.Zero;
+            claimed = true;
+        }
+        return Accepted;
+    }
+    void Release(IntPtr first, IntPtr second)
+    {
+        lock (sync)
+        {
+            if (pendingId != OperationId(first, second)) return;
+            pendingId = null; claimed = false;
+        }
+        expire.Stop();
+        reusableFx.CancelForDrop();
+    }
+    void End(IntPtr first, IntPtr second)
+    {
+        lock (sync)
+        {
+            if (claimed || pendingId != OperationId(first, second)) return;
+            pendingId = null;
+        }
+        expire.Stop();
+        reusableFx.CancelForDrop();
+    }
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WmShutdown)
+        {
+            CancelPending();
+            if (expire != null) expire.Dispose();
+            if (reusableFx != null) reusableFx.DisposeReusable();
+            DestroyHandle();
+            Application.ExitThread();
+            return;
+        }
+        if (m.Msg == beginMessage && beginMessage != 0) { m.Result = Begin(m.WParam, m.LParam); return; }
+        if (m.Msg == claimMessage && claimMessage != 0) { m.Result = Claim(m.WParam, m.LParam); return; }
+        if (m.Msg == releaseMessage && releaseMessage != 0) { Release(m.WParam, m.LParam); m.Result = IntPtr.Zero; return; }
+        if (m.Msg == endMessage && endMessage != 0) { End(m.WParam, m.LParam); m.Result = IntPtr.Zero; return; }
+        base.WndProc(ref m);
+    }
+    public void Shutdown()
+    {
+        lock (sync)
+        {
+            if (shuttingDown) return;
+            shuttingDown = true;
+        }
+        if (Handle != IntPtr.Zero) PostThreadMessage((uint)thread.ManagedThreadId, WmShutdown, IntPtr.Zero, IntPtr.Zero);
+        if (Thread.CurrentThread != thread) thread.Join(2000);
+        ready.Dispose();
+    }
+    public void Dispose() { Shutdown(); }
+}
+
 static class HoverWatcher
 {
     [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref Point p);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint timeoutMs, out IntPtr result);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern uint RegisterWindowMessage(string name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", SetLastError = true)] internal static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint timeoutMs, out IntPtr result);
+    internal static bool NotifyDropFeedback(uint message, IntPtr first, IntPtr second)
+    {
+        try
+        {
+            IntPtr hwnd = FindWindow(null, "PrysmFolder.DropFeedback"), result;
+            return hwnd != IntPtr.Zero && SendMessageTimeout(hwnd, message, first, second, 0x0002, 50, out result) != IntPtr.Zero
+                && result == new IntPtr(0x50525953);
+        }
+        catch { return false; }
+    }
     static DateTime explorerBlockedUntil;
     static IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l)
     {
@@ -11017,6 +11817,52 @@ static class HoverWatcher
         try { Process.Start(new ProcessStartInfo(Installer.Exe, "--watch") { UseShellExecute = false }); } catch { }
     }
 
+    static readonly object absorbQueueSync = new object();
+    static bool absorbWorkerRunning, absorbPending;
+    public static void QueueAbsorbScan()
+    {
+        if (!Settings.AutoAbsorb) return;
+        lock (absorbQueueSync)
+        {
+            absorbPending = true;
+            if (absorbWorkerRunning) return;
+            absorbWorkerRunning = true;
+        }
+        var worker = new Thread(() =>
+        {
+            try
+            {
+                while (true)
+                {
+                    lock (absorbQueueSync)
+                    {
+                        if (!absorbPending) { absorbWorkerRunning = false; return; }
+                        absorbPending = false;
+                    }
+                    FolderForm.AbsorbRecreatedDesktopShortcuts();
+                }
+            }
+            catch (Exception ex) { Log("absorb worker: " + ex.GetType().Name); }
+            finally
+            {
+                bool restart;
+                lock (absorbQueueSync)
+                {
+                    restart = absorbPending;
+                    absorbWorkerRunning = restart;
+                }
+                if (restart) QueueAbsorbScan();
+            }
+        }) { IsBackground = true, Name = "prysm-absorb-scan" };
+        try { worker.SetApartmentState(ApartmentState.STA); } catch { }
+        try { worker.Start(); }
+        catch
+        {
+            lock (absorbQueueSync) { absorbWorkerRunning = false; absorbPending = false; }
+            throw;
+        }
+    }
+
     public static void Run()
     {
         bool created;
@@ -11024,7 +11870,8 @@ static class HoverWatcher
         {
             if (!created) return;
             Log("hover helper started (pid " + Process.GetCurrentProcess().Id + ")");
-            Application.ApplicationExit += (s, e) => { Quarantine(); Log("hover helper stopped"); };
+            var dropFeedback = new DropFeedbackWindow();
+            Application.ApplicationExit += (s, e) => { dropFeedback.Shutdown(); Quarantine(); Log("hover helper stopped"); };
             AppDomain.CurrentDomain.UnhandledException += (s, e) => Log("hover helper crashed: " + e.ExceptionObject);
             // a problem in one folder window must never take the hover helper down (but note it down)
             Application.ThreadException += (s, e) => Log("error: " + e.Exception);
@@ -11059,7 +11906,7 @@ static class HoverWatcher
             // Hands memory back to Windows while no folder is open (it comes back in a blink on the
             // next open), so the helper sits light in Task Manager all day.
             var absorb = new System.Windows.Forms.Timer { Interval = 15000 };
-            absorb.Tick += (s, e) => { FolderForm.AbsorbRecreatedDesktopShortcuts(); FolderForm.SweepFailedIcons(); };
+            absorb.Tick += (s, e) => { QueueAbsorbScan(); FolderForm.SweepFailedIcons(); };
             absorb.Start();
 
             Point lastP = new Point(int.MinValue, 0);
@@ -15099,6 +15946,9 @@ static class Program
     [STAThread]
     static void Main(string[] args)
     {
+#if MOVETEST
+        var mainStarted = Stopwatch.StartNew();
+#endif
         try { AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false); AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false); } catch { }
         try { if (!Native.SetProcessDpiAwarenessContext(Native.DPI_PER_MONITOR_V2)) Native.SetProcessDPIAware(); } catch { try { Native.SetProcessDPIAware(); } catch { } }
         try { Native.HighResClock(); } catch { }
@@ -15108,11 +15958,39 @@ static class Program
         Theme.Load();
         AppDomain.CurrentDomain.ProcessExit += (s, e) => { try { Native.LowResClock(); } catch { } };
 
+#if MOVETEST
+        // Performance fixtures use the same production drop entry point and timing, while
+        // redirecting only filesystem locations away from the user's Desktop/storage.
+        int fixtureRoots = Array.IndexOf(args, "--drop-fixture-roots");
+        if (fixtureRoots >= 0)
+        {
+            if (fixtureRoots + 3 >= args.Length) { Environment.ExitCode = 2; return; }
+            FolderForm.TestUseDesktopStorage(Path.GetFullPath(args[fixtureRoots + 1]),
+                Path.GetFullPath(args[fixtureRoots + 2]), Path.GetFullPath(args[fixtureRoots + 3]));
+            var forwarded = new string[args.Length - 4];
+            Array.Copy(args, forwarded, fixtureRoots);
+            Array.Copy(args, fixtureRoots + 4, forwarded, fixtureRoots, args.Length - fixtureRoots - 4);
+            args = forwarded;
+        }
+#endif
         string arg = args.Length > 0 ? args[0].Trim('"') : "";
         bool quiet = Array.IndexOf(args, "--quiet") >= 0;
         FolderForm.OpenedByHover = Array.IndexOf(args, "--hover") >= 0;
         if (arg == "--watch") { Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException); HoverWatcher.Run(); return; }
         if (arg == "--probe" && args.Length > 1) { HoverWatcher.Probe(args[1]); return; }
+        if (arg == "--dedup-installed-probe" && args.Length >= 4)
+        {
+            // Read-only installed-build regression: compare only caller-supplied fixture links and
+            // report the same identity decision used by load/drop/merge. No filesystem writes.
+            var report = new StringBuilder();
+            for (int i = 2; i < args.Length - 1; i++)
+            {
+                bool same = FolderForm.ShortcutAppIdentityMatches(args[1], args[i]);
+                report.AppendLine("match_" + (i - 1) + "=" + same);
+            }
+            File.WriteAllText(args[args.Length - 1], report.ToString(), Encoding.UTF8);
+            return;
+        }
 #if MOVETEST
         if (arg == "--elevationprobe" && args.Length > 3)
         {
@@ -15904,6 +16782,137 @@ static class Program
             }
             catch (Exception ex) { sb.AppendLine("EX " + ex); }
             File.WriteAllText(outFile, sb.ToString(), Encoding.UTF8);
+            return;
+        }
+        if (arg == "--layoutprobe" && args.Length > 2)
+        {
+            using (var f = new FolderForm("layout", Path.GetFullPath(args[1])))
+                File.WriteAllText(args[2], f.TestLayoutProbe(), Encoding.UTF8);
+            return;
+        }
+        if (arg == "--cacheperfprobe" && args.Length > 2)
+        {
+            using (var f = new FolderForm("cache-perf", Path.GetFullPath(args[2])))
+                File.WriteAllText(args[3], f.TestPerformanceProbe(args[1]), Encoding.UTF8);
+            return;
+        }
+        if (arg == "--updatededupprobe" && args.Length > 4)
+        {
+            // All paths and launched processes belong to the caller's isolated fixture. This probe
+            // deliberately never invokes the desktop absorber or scans the real Desktop/storage.
+            FolderForm.TestUseDesktopStorage(Path.GetFullPath(args[1]), Path.GetFullPath(args[2]), Path.Combine(Path.GetFullPath(args[1]), "public"));
+            var report = new StringBuilder();
+            string basket = Path.GetFullPath(args[3]), outFile = Path.GetFullPath(args[4]);
+            report.AppendLine("basket=" + basket);
+            report.AppendLine("out=" + outFile);
+            report.AppendLine("desktop_override=" + Mover.UserDesktopOverrideForTest);
+            report.AppendLine("storage_override=" + Mover.StorageOverrideForTest);
+            try
+            {
+                using (var f = new FolderForm("updated-dedup", basket))
+                {
+                    report.AppendLine("initial_count=" + f.TestCount());
+                    report.AppendLine("initial_paths=" + f.TestItemPaths());
+                    for (int i = 5; i < args.Length; i++)
+                    {
+                        string p = Path.GetFullPath(args[i]);
+                        report.AppendLine("input=" + p + " exists=" + File.Exists(p) + " userDesktop=" + Mover.IsUserDesktopItem(p));
+                        bool added = f.TestAddPaths(new[] { p });
+                        report.AppendLine("drop_" + Path.GetFileName(p) + "=" + added + " lastFailed=" + f.TestSaveFailed());
+                        report.AppendLine("count_after_" + i + "=" + f.TestCount());
+                        report.AppendLine("paths_after_" + i + "=" + f.TestItemPaths());
+                    }
+                    f.TestSaveNow();
+                    report.AppendLine("saved_count=" + f.TestCount());
+                    report.AppendLine("saved_failed=" + f.TestSaveFailed());
+                    string survivor = f.TestFirstPath();
+                    report.AppendLine("survivor=" + survivor);
+                    ProcessStartInfo psi = null; string kind = "", resolved = "";
+                    bool resolvable = survivor != null && FolderForm.TryShortcutStartInfo(survivor, false, out psi, out kind, out resolved);
+                    report.AppendLine("survivor_resolvable=" + resolvable);
+                    report.AppendLine("survivor_target=" + resolved);
+                    if (survivor != null)
+                    {
+                        FolderForm.LaunchCompletionsForTest = 0;
+                        FolderForm.SkipLaunchStartForTest = false;
+                        report.AppendLine("launch_dispatched=" + f.TestLaunchExisting(survivor));
+                        var until = DateTime.UtcNow.AddSeconds(10);
+                        while (DateTime.UtcNow < until && FolderForm.LaunchCompletionsForTest < 1) { Application.DoEvents(); Thread.Sleep(10); }
+                        report.AppendLine("launch_completed=" + (FolderForm.LaunchCompletionsForTest == 1));
+                    }
+                }
+            }
+            catch (Exception ex) { report.AppendLine("exception=" + ex.GetType().Name + ":" + ex.Message); }
+            finally
+            {
+                File.WriteAllText(outFile, report.ToString(), Encoding.UTF8);
+                FolderForm.TestUseDesktopStorage(null, null, null);
+            }
+            return;
+        }
+        if (arg == "--deduploadprobe" && args.Length > 3)
+        {
+            FolderForm.TestUseDesktopStorage(Path.GetFullPath(args[1]), Path.GetFullPath(args[2]), Path.Combine(Path.GetFullPath(args[1]), "public"));
+            try
+            {
+                using (var f = new FolderForm("dedup-load", Path.GetFullPath(args[3])))
+                {
+                    f.TestSaveNow();
+                    var lines = FolderForm.TestConfigLines(Path.GetFullPath(args[3]));
+                    File.WriteAllLines(args[4], new[] { "count=" + f.TestCount(), "paths=" + f.TestItemPaths(), "disk=" + string.Join("\n", lines ?? new string[0]) }, Encoding.UTF8);
+                }
+            }
+            finally { FolderForm.TestUseDesktopStorage(null, null, null); }
+            return;
+        }
+        if (arg == "--absorbfixtureprobe" && args.Length > 4)
+        {
+            FolderForm.TestUseDesktopStorage(Path.GetFullPath(args[1]), Path.GetFullPath(args[2]), Path.GetFullPath(args[5]));
+            FolderForm.TestUseDedupBackup(Path.GetFullPath(args[4]));
+            try
+            {
+                FolderForm.TestAbsorbFixture();
+                var report = new StringBuilder();
+                foreach (string root in new[] { args[1], args[5] })
+                    foreach (var f in Directory.GetFiles(Path.GetFullPath(root), "*.lnk"))
+                        report.AppendLine("desktop_link=" + Path.GetFullPath(f));
+                foreach (var f in Directory.GetFiles(Path.GetFullPath(args[2]), "*.lnk"))
+                    report.AppendLine("stored_link=" + Path.GetFullPath(f));
+                report.AppendLine("backup_count=" + Directory.GetFiles(Path.GetFullPath(args[4]), "*", SearchOption.AllDirectories).Length);
+                File.WriteAllText(args[3], report.ToString(), Encoding.UTF8);
+            }
+            finally { FolderForm.TestUseDesktopStorage(null, null, null); FolderForm.TestUseDedupBackup(null); }
+            return;
+        }
+        if (arg == "--foldfailprobe" && args.Length > 4)
+        {
+            FolderForm.TestUseDedupBackup(Path.GetFullPath(args[3]));
+            Mover.FailDesktopDeleteForTest = true;
+            string error;
+            bool ok = FolderForm.TestFoldDesktopLink(Path.GetFullPath(args[1]), Path.GetFullPath(args[2]), out error);
+            File.WriteAllLines(args[4], new[] { "ok=" + ok, "desktop_exists=" + File.Exists(args[1]), "stored_exists=" + File.Exists(args[2]), "backup_count=" + Directory.GetFiles(Path.GetFullPath(args[3]), "*", SearchOption.AllDirectories).Length, "error=" + error }, Encoding.UTF8);
+            FolderForm.TestUseDedupBackup(null);
+            return;
+        }
+        if (arg == "--dedupmergeprobe" && args.Length > 3)
+        {
+            FolderForm.TestUseDesktopStorage(Path.GetFullPath(args[1]), Path.GetFullPath(args[2]), Path.Combine(Path.GetFullPath(args[1]), "public"));
+            try
+            {
+                using (var f = new FolderForm("dedup-merge", Path.GetFullPath(args[3])))
+                {
+                    if (args.Length > 5)
+                    {
+                        f.TestWriteConfigWithIncoming(Path.GetFullPath(args[5]) + "|Updated");
+                    }
+                    f.TestMerge();
+                    f.TestSaveNow();
+                    f.TestMerge();
+                    f.TestSaveNow();
+                    File.WriteAllLines(args[4], new[] { "count=" + f.TestCount(), "paths=" + f.TestItemPaths(), "save_failed=" + f.TestSaveFailed(), "disk=" + string.Join("\n", FolderForm.TestConfigLines(Path.GetFullPath(args[3])) ?? new string[0]) }, Encoding.UTF8);
+                }
+            }
+            finally { FolderForm.TestUseDesktopStorage(null, null, null); }
             return;
         }
         if (arg == "--dropprobe" && args.Length >= 4)
@@ -16897,6 +17906,68 @@ static class Program
 #endif
             return;
         }
+        if (arg == "--notifyfixture" && args.Length > 5)
+        {
+#if MOVETEST
+            var assembly = System.Reflection.Assembly.LoadFrom(args[1]);
+            var method = assembly.GetType("BasketDropTarget", true).GetMethod("NotifyFeedback", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            string feedbackOpId = Guid.NewGuid().ToString("N");
+            using (var ready = EventWaitHandle.OpenExisting(args[3]))
+            using (var start = EventWaitHandle.OpenExisting(args[4]))
+            {
+                ready.Set();
+                if (!start.WaitOne(5000)) { Environment.ExitCode = 2; return; }
+            }
+            bool accepted = (bool)method.Invoke(null, new object[] { "PrysmFolder.DropFeedback.Begin", feedbackOpId });
+            bool claimed = (bool)method.Invoke(null, new object[] { "PrysmFolder.DropFeedback.Claim", feedbackOpId });
+            File.WriteAllLines(args[5], new[] { "accepted=" + accepted, "claimed=" + claimed }, Encoding.UTF8);
+            Thread.Sleep(int.Parse(args[2]));
+            method.Invoke(null, new object[] { "PrysmFolder.DropFeedback.Release", feedbackOpId });
+            Environment.ExitCode = accepted && claimed ? 0 : 2;
+#endif
+            return;
+        }
+        if (arg == "--feedbackwatch")
+        {
+#if MOVETEST
+            using (var receiver = new DropFeedbackWindow())
+            {
+                HoverWatcher.Log("feedbackwatch: receiver handle=" + receiver.Handle);
+                var pump = new System.Windows.Forms.Timer { Interval = 30000 };
+                pump.Tick += (s, e) => { pump.Stop(); Application.Exit(); };
+                pump.Start();
+                Application.Run();
+            }
+#endif
+            return;
+        }
+        if (arg == "--feedbackprobe" && args.Length > 2)
+        {
+#if MOVETEST
+            using (var receiver = new DropFeedbackWindow())
+            {
+                string opId = Guid.NewGuid().ToString("N");
+                byte[] bytes = new Guid(opId).ToByteArray();
+                var first = new IntPtr(BitConverter.ToInt64(bytes, 0));
+                var second = new IntPtr(BitConverter.ToInt64(bytes, 8));
+                var clock = Stopwatch.StartNew();
+                bool accepted = HoverWatcher.NotifyDropFeedback(HoverWatcher.RegisterWindowMessage("PrysmFolder.DropFeedback.Begin"), first, second);
+                long beginMs = clock.ElapsedMilliseconds;
+                bool claimed = HoverWatcher.NotifyDropFeedback(HoverWatcher.RegisterWindowMessage("PrysmFolder.DropFeedback.Claim"), first, second);
+                long claimMs = clock.ElapsedMilliseconds;
+                var wait = Stopwatch.StartNew();
+                while (wait.ElapsedMilliseconds < 1200 && DropFeedbackWindow.PresentedForTest == 0) { Application.DoEvents(); Thread.Sleep(1); }
+                long presentedMs = clock.ElapsedMilliseconds;
+                while (wait.ElapsedMilliseconds < 1200) { Application.DoEvents(); Thread.Sleep(5); }
+                HoverWatcher.NotifyDropFeedback(HoverWatcher.RegisterWindowMessage("PrysmFolder.DropFeedback.Release"), first, second);
+                while (wait.ElapsedMilliseconds < 1500) { Application.DoEvents(); Thread.Sleep(5); }
+                File.WriteAllLines(args[1], new[] { "accepted=" + accepted, "begin_ms=" + beginMs,
+                    "claimed=" + claimed, "claim_ms=" + claimMs, "presented_ms=" + presentedMs,
+                    "frames=" + DropFeedbackWindow.PresentedForTest, "released=" + !receiver.IsBusyForTest }, Encoding.UTF8);
+            }
+#endif
+            return;
+        }
         if (arg == "--fxlive")
         {
             var one = new List<Image>();
@@ -17116,6 +18187,18 @@ static class Program
                 if (!dropLocked) { HoverWatcher.Log("drop: duplicate route still busy"); Environment.ExitCode = 2; return; }
                 try
                 {
+                    bool helperOwns = false, helperReleased = false;
+                    IntPtr feedbackFirst = IntPtr.Zero, feedbackSecond = IntPtr.Zero;
+                    if (!string.IsNullOrEmpty(requestedOpId))
+                    {
+                        var bytes = new Guid(requestedOpId).ToByteArray();
+                        feedbackFirst = new IntPtr(BitConverter.ToInt64(bytes, 0));
+                        feedbackSecond = new IntPtr(BitConverter.ToInt64(bytes, 8));
+                        helperOwns = HoverWatcher.NotifyDropFeedback(
+                            HoverWatcher.RegisterWindowMessage("PrysmFolder.DropFeedback.Claim"), feedbackFirst, feedbackSecond);
+                    }
+                    try
+                    {
                     string guardPath = Path.Combine(Path.GetTempPath(), "PrysmFolder.dropguard");
                     string guardSig = HoverWatcher.DropGuardDigest(filePath, dropped);
                     bool suppressed = false;
@@ -17131,44 +18214,47 @@ static class Program
                     }
                     catch { }
                     if (suppressed) { HoverWatcher.Log("drop: duplicate suppressed"); Environment.ExitCode = 2; return; }
-                    System.Threading.Thread earlyFx = null;
-                    var earlyIcons = new List<Image>();
+                    FolderForm.DropFeedback feedback = null;
                     bool noFx = Array.IndexOf(args, "--no-fx") >= 0;
-                    if (!noFx) foreach (var source in dropped) { try { var earlyIcon = Native.GetIcon(source); if (earlyIcon != null) earlyIcons.Add(earlyIcon); } catch { } }
                     Point fxStart = Cursor.Position, fxTargetPoint = fxStart;
-                    bool added;
-                    using (var f = new FolderForm("drop", filePath)) added = f.AddDropped(dropped);
-                    if (added && !noFx)
+                    if (!noFx)
                     {
-                        Image fxTargetIcon = null;
-                        bool fxStarted = false;
                         try
                         {
                             Rectangle basketRect;
                             if (HoverWatcher.IconRectByName(Path.GetFileNameWithoutExtension(filePath), out basketRect))
                                 fxTargetPoint = new Point(basketRect.Left + basketRect.Width / 2, basketRect.Top + basketRect.Height / 2);
-                            fxTargetIcon = Native.GetIcon(filePath);
-                            // Success animation starts only after the transaction has committed.
-                            earlyFx = new System.Threading.Thread(delegate() { AbsorbFx.Play(fxStart, fxTargetPoint, earlyIcons, fxTargetIcon, true); });
-                            earlyFx.SetApartmentState(System.Threading.ApartmentState.STA);
-                            earlyFx.IsBackground = true;   // an FX initialization failure must not hang the drop process
-                            earlyFx.Start();
-                            fxStarted = true;
-                            if (!earlyFx.Join(2500)) HoverWatcher.Log("drop: animation join timeout");
+                            // A live helper can render during the child's cold start. Only its
+                            // acknowledged operation suppresses the child's fallback feedback.
+                            if (helperOwns || requestedOpId == null || !HoverWatcher.NotifyDropFeedback(
+                                HoverWatcher.RegisterWindowMessage("PrysmFolder.DropFeedback.Begin"),
+                                IntPtr.Zero, IntPtr.Zero))
+                                feedback = new FolderForm.DropFeedback(fxStart, fxTargetPoint, filePath, dropped);
+#if MOVETEST
+                            HoverWatcher.Log("drop: feedback requested ms=" + mainStarted.ElapsedMilliseconds);
+#endif
                         }
-                        catch
-                        {
-                            if (!fxStarted)
-                            {
-                                foreach (var im in earlyIcons) { try { if (im != null) im.Dispose(); } catch { } }
-                                try { if (fxTargetIcon != null) fxTargetIcon.Dispose(); } catch { }
-                            }
-                        }
+                        catch { }
                     }
-                    else foreach (var im in earlyIcons) { try { if (im != null) im.Dispose(); } catch { } }
+                    bool added;
+                    using (var f = new FolderForm("drop", filePath)) added = f.AddDropped(dropped);
+                    if (feedback != null)
+                    {
+                        if (added) feedback.Join(2500);
+                        else feedback.Cancel();
+                    }
                     Environment.ExitCode = added ? 0 : 2;
                     if (added) { try { HoverWatcher.WriteDropGuard(guardPath, DateTime.UtcNow.Ticks.ToString() + "\n" + guardSig); } catch { } }
                     HoverWatcher.Log("drop: finished exit=" + Environment.ExitCode);
+                    }
+                    finally
+                    {
+                        if (helperOwns && !helperReleased && Environment.ExitCode != 0)
+                        {
+                            HoverWatcher.NotifyDropFeedback(HoverWatcher.RegisterWindowMessage("PrysmFolder.DropFeedback.Release"), feedbackFirst, feedbackSecond);
+                            helperReleased = true;
+                        }
+                    }
                 }
                 finally { try { dropMutex.ReleaseMutex(); } catch { } }
             }

@@ -73,6 +73,42 @@ public class BasketDropTarget : IDropTarget, IPersistFile
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern uint DragQueryFileW(IntPtr hDrop, uint iFile, StringBuilder lpszFile, uint cch);
     [DllImport("ole32.dll")] static extern void ReleaseStgMedium(ref NativeMedium pmedium);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string name);
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+    internal static string DropFeedbackOpIdForTest = string.Empty;
+    internal static string DropFeedbackOverrideForTest = string.Empty;
+    internal static bool DropFeedbackDeliveredForTest;
+    internal static readonly IntPtr FeedbackAccepted = new IntPtr(0x50525953);
+
+    static bool NotifyFeedback(string message, string opId)
+    {
+        try
+        {
+            string mode = DropFeedbackOverrideForTest;
+            if (mode == "unavailable") return false;
+            IntPtr hwnd = FindWindow(null, "PrysmFolder.DropFeedback");
+            if (hwnd == IntPtr.Zero) return false;
+            uint msg = RegisterWindowMessage(message);
+            if (msg == 0) return false;
+            Guid parsed;
+            if (opId == null || opId.Length != OPID_CHARS || !Guid.TryParseExact(opId, "N", out parsed)) return false;
+            byte[] id = parsed.ToByteArray();
+            IntPtr result;
+            // Never make an unresponsive helper stall Explorer's OLE thread. Only an acknowledged
+            // operation suppresses the child's fallback animation.
+            if (SendMessageTimeout(hwnd, msg, new IntPtr(BitConverter.ToInt64(id, 0)),
+                new IntPtr(BitConverter.ToInt64(id, 8)), 0x0002, 50, out result) != IntPtr.Zero
+                && result == FeedbackAccepted)
+            {
+                DropFeedbackOpIdForTest = opId;
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
     string basket;
     int lastEffect;
 
@@ -1036,6 +1072,7 @@ public class BasketDropTarget : IDropTarget, IPersistFile
                 asyncDropQueue.Enqueue(request);
                 asyncDropOutstanding++;
                 Monitor.PulseAll(asyncDropSync);
+                DropFeedbackDeliveredForTest = NotifyFeedback("PrysmFolder.DropFeedback.Begin", opId);
                 return true;
             }
         }
@@ -1070,10 +1107,15 @@ public class BasketDropTarget : IDropTarget, IPersistFile
 
                 try
                 {
-                    if (AsyncRunDropFaultForTest == "throw")
-                        throw new InvalidOperationException("injected async RunDrop failure");
-                    bool success = RunDrop(request.Exe, request.Basket, request.Files, request.TimeoutMs, request.OpId);
-                    Log("comdrop: async completed success=" + success);
+                    bool success;
+                    try
+                    {
+                        if (AsyncRunDropFaultForTest == "throw")
+                            throw new InvalidOperationException("injected async RunDrop failure");
+                        success = RunDrop(request.Exe, request.Basket, request.Files, request.TimeoutMs, request.OpId);
+                        Log("comdrop: async completed success=" + success);
+                    }
+                    finally { NotifyFeedback("PrysmFolder.DropFeedback.End", request.OpId); }
                 }
                 catch (Exception ex)
                 {
