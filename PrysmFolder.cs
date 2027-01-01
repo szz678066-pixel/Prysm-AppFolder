@@ -1889,8 +1889,8 @@ static class Settings
 // are downloaded; nothing about the user is sent.
 static class Updater
 {
-    public const string Repo = "Peteboii/Prysm-Folder";
-    public static readonly Version Current = new Version(1, 0, 14);
+    public const string Repo = "szz678066-pixel/Prysm-AppFolder";
+    public static readonly Version Current = new Version(1, 0, 15);
     public static string CurrentText { get { return Current.ToString(3); } }
 
     public class Release { public Version Version; public string ExeUrl; }
@@ -5641,10 +5641,14 @@ class FolderForm : Form, IGlassHost, IDecoHost
         try
         {
             FolderForm.IconDelayForTest = 0;
+            iconGeneration++;   // discard any in-flight icon loads left by earlier probes
             items.Clear(); Rebuild(); UpdateVirtualTiles(true);
-            // Drain any preview-rewrite callback queued by the constructor/Rebuild before forcing
-            // readback failures, so an unrelated async Save cannot race this retry scenario.
-            for (int i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(2); }
+            // Wait for those discarded icon callbacks to drain (and let any preview rewrite they
+            // scheduled run) before forcing readback failures, so unrelated async icon work cannot
+            // race this retry scenario.
+            var drainUntil = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < drainUntil && (pendingIconCallbacks > 0 || previewRewriteQueued))
+            { Application.DoEvents(); Thread.Sleep(5); }
             previewDirty = false;
             FailReadbackForTest = true;
             savePrompted = true; // reviewer scenario: prompt already shown this cycle must not block retry
@@ -11742,6 +11746,7 @@ static class HoverWatcher
     [DllImport("kernel32.dll")] static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr min, IntPtr max);
     // Called only after a quiet stretch with no basket/menu open: releases dead objects and
     // returns unused pages to Windows so the background helper does not sit at 60-70 MB.
+    const long IdleTrimWorkingSetFloor = 24L * 1024 * 1024;
     static void TrimWorkingSet()
     {
         try
@@ -11749,6 +11754,9 @@ static class HoverWatcher
             using (var proc = Process.GetCurrentProcess())
             {
                 long before = proc.WorkingSet64;
+                // Once the helper has settled around ~10 MB, collecting and trimming again every
+                // few seconds only costs UI time. Wait until it has actually grown before recycling.
+                if (before < IdleTrimWorkingSetFloor) return;
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
                 GC.Collect();
@@ -12542,7 +12550,7 @@ static class HoverWatcher
                 // Independent of whether the Explorer hit query has settled: once the pointer and
                 // buttons have been still for a few seconds and no basket/menu is open, release
                 // dead objects and unused pages.
-                if (!inputChanged && !trimmedSinceIdle && idleClock.ElapsedMilliseconds >= 6000)
+                if (!inputChanged && !left && !right && !trimmedSinceIdle && idleClock.ElapsedMilliseconds >= 6000)
                 {
                     bool anyOpen = false;
                     foreach (Form f in Application.OpenForms)

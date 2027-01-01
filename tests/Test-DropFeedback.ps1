@@ -27,16 +27,17 @@ public static class DropWindowProbe {
   }
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr GetProp(IntPtr h, string name);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
-  public static IntPtr FirstPresented() {
+  public static IntPtr FirstPresented(uint wanted) {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, l) => {
+      uint pid; GetWindowThreadProcessId(h, out pid);
       var title = new System.Text.StringBuilder(64); GetWindowText(h, title, title.Capacity);
-      if (title.ToString() == "absorb" && GetProp(h, "PrysmFolder.FeedbackPresented") != IntPtr.Zero && IsWindowVisible(h)) { found = h; return false; }
+      if (pid == wanted && title.ToString() == "absorb" && GetProp(h, "PrysmFolder.FeedbackPresented") != IntPtr.Zero && IsWindowVisible(h)) { found = h; return false; }
       return true;
     }, IntPtr.Zero);
     return found;
   }
-  public static IntPtr Receiver() { return FindWindow(null, "PrysmFolder.DropFeedback"); }
+  public static IntPtr Receiver(string title) { return FindWindow(null, title); }
 }
 '@
 function Build-App([string]$Source, [string]$Out) {
@@ -120,11 +121,14 @@ function Measure-Watcher([string]$Exe, [string]$DropDll, [string]$Work, [int]$It
   $watcher = $null
   $iterationRoot = Join-Path $Work ('watcher-' + $Iteration)
   New-Item -ItemType Directory $iterationRoot -Force | Out-Null
+  $prevWindowName = $env:PRYSM_FEEDBACK_WINDOW
+  $windowTitle = 'PrysmFolder.DropFeedback.' + [Guid]::NewGuid().ToString('N')
+  $env:PRYSM_FEEDBACK_WINDOW = $windowTitle
   try {
     $watcher = Start-Process -FilePath $CurrentExe -ArgumentList '--feedbackwatch' -PassThru -WindowStyle Hidden
     $deadline = [DateTime]::UtcNow.AddSeconds(5)
-    while ([DropWindowProbe]::Receiver() -eq [IntPtr]::Zero -and [DateTime]::UtcNow -lt $deadline) { [Threading.Thread]::Sleep(5) }
-    if ([DropWindowProbe]::Receiver() -eq [IntPtr]::Zero) { throw 'isolated watcher receiver did not start' }
+    while ([DropWindowProbe]::Receiver($windowTitle) -eq [IntPtr]::Zero -and [DateTime]::UtcNow -lt $deadline) { [Threading.Thread]::Sleep(5) }
+    if ([DropWindowProbe]::Receiver($windowTitle) -eq [IntPtr]::Zero) { throw 'isolated watcher receiver did not start' }
     $readyName = 'PrysmReady-' + [Guid]::NewGuid().ToString('N')
     $startName = 'PrysmStart-' + [Guid]::NewGuid().ToString('N')
     $ready = New-Object Threading.EventWaitHandle($false, [Threading.EventResetMode]::ManualReset, $readyName)
@@ -139,7 +143,7 @@ function Measure-Watcher([string]$Exe, [string]$DropDll, [string]$Work, [int]$It
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $start.Set() | Out-Null
     while (-not $notify.HasExited -and $clock.ElapsedMilliseconds -lt 5000) {
-      if ([DropWindowProbe]::FirstPresented() -ne [IntPtr]::Zero) { break }
+      if ([DropWindowProbe]::FirstPresented([uint32]$watcher.Id) -ne [IntPtr]::Zero) { break }
       [Threading.Thread]::Sleep(1)
       $notify.Refresh()
     }
@@ -150,11 +154,12 @@ function Measure-Watcher([string]$Exe, [string]$DropDll, [string]$Work, [int]$It
     if (-not (Test-Path -LiteralPath $notifyReport)) { throw 'notification fixture produced no report' }
     $notifyResult = Get-Content -LiteralPath $notifyReport -Raw
     $closed = $false
-    for ($i = 0; $i -lt 100; $i++) { if ([DropWindowProbe]::FirstPresented() -eq [IntPtr]::Zero) { $closed = $true; break }; [Threading.Thread]::Sleep(10) }
+    for ($i = 0; $i -lt 100; $i++) { if ([DropWindowProbe]::FirstPresented([uint32]$watcher.Id) -eq [IntPtr]::Zero) { $closed = $true; break }; [Threading.Thread]::Sleep(10) }
     return ,([pscustomobject]@{ Iteration=$Iteration; PresentedMs=$presentedMs; ReleaseClosed=$closed })
     } finally { $ready.Dispose(); $start.Dispose() }
   } finally {
     if ($watcher -ne $null) { if (-not $watcher.HasExited) { $watcher.Kill(); $watcher.WaitForExit() }; $watcher.Dispose() }
+    if ($null -eq $prevWindowName) { Remove-Item Env:PRYSM_FEEDBACK_WINDOW -ErrorAction SilentlyContinue } else { $env:PRYSM_FEEDBACK_WINDOW = $prevWindowName }
   }
 }
   $watcherRows = @(foreach ($i in 1..5) { Measure-Watcher $CurrentExe $dropDll $work $i })

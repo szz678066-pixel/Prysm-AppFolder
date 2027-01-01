@@ -88,7 +88,10 @@ public class BasketDropTarget : IDropTarget, IPersistFile
         {
             string mode = DropFeedbackOverrideForTest;
             if (mode == "unavailable") return false;
-            IntPtr hwnd = FindWindow(null, string.IsNullOrEmpty(DropFeedbackWindowNameForTest) ? "PrysmFolder.DropFeedback" : DropFeedbackWindowNameForTest);
+            string windowName = DropFeedbackWindowNameForTest;
+            if (string.IsNullOrEmpty(windowName)) windowName = Environment.GetEnvironmentVariable("PRYSM_FEEDBACK_WINDOW");
+            if (string.IsNullOrEmpty(windowName)) windowName = "PrysmFolder.DropFeedback";
+            IntPtr hwnd = FindWindow(null, windowName);
             if (hwnd == IntPtr.Zero) return false;
             uint msg = RegisterWindowMessage(message);
             if (msg == 0) return false;

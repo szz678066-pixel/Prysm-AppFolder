@@ -165,6 +165,7 @@ internal static class InstallerProgram
             string a = args[i];
             if (string.Equals(a, "--silent", StringComparison.OrdinalIgnoreCase) || string.Equals(a, "/S", StringComparison.OrdinalIgnoreCase) || string.Equals(a, "/silent", StringComparison.OrdinalIgnoreCase))
                 silent = true;
+            else if (string.Equals(a, "--shortcut", StringComparison.OrdinalIgnoreCase)) createShortcut = true;
             else if (string.Equals(a, "--no-shortcut", StringComparison.OrdinalIgnoreCase)) createShortcut = false;
             else if (string.Equals(a, "--no-register", StringComparison.OrdinalIgnoreCase)) registerCom = false;
             else if (string.Equals(a, "--target", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) targetDir = args[++i];
