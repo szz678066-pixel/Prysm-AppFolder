@@ -117,6 +117,7 @@ internal sealed class HdropDataObject : BaseDataObject
 [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
 internal sealed class InvalidDataObject : BaseDataObject { }
 
+#if !DROP_TIMING
 internal static class Program
 {
     private static string Sha256Of(string file)
@@ -222,3 +223,4 @@ internal static class Program
         return (ok && !dropCalled) ? 0 : 1;
     }
 }
+#endif

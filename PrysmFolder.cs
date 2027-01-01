@@ -1226,6 +1226,7 @@ static class Native
     [DllImport("user32.dll")]
     public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     public static readonly IntPtr DPI_PER_MONITOR_V2 = new IntPtr(-4);
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
@@ -1889,7 +1890,7 @@ static class Settings
 static class Updater
 {
     public const string Repo = "Peteboii/Prysm-Folder";
-    public static readonly Version Current = new Version(1, 0, 8);
+    public static readonly Version Current = new Version(1, 0, 9);
     public static string CurrentText { get { return Current.ToString(3); } }
 
     public class Release { public Version Version; public string ExeUrl; }
@@ -2044,7 +2045,7 @@ class AbsorbFx : Form
             if (icons == null || icons.Count == 0 || !Settings.Animations) { DisposeIcons(icons, targetIcon); return; }
             Rectangle r; string name;
             if (targetBounds.HasValue) r = targetBounds.Value;
-            else if (!HoverWatcher.IconRectAt(dropAt, out r, out name)) r = new Rectangle(dropAt.X - 32, dropAt.Y - 32, 64, 64);
+            else r = new Rectangle(dropAt.X - 32, dropAt.Y - 32, 64, 64);
             HoverWatcher.Log("fx: target=" + r);
             // G129: never open a second modal message pump on the drop path. The form owns
             // the images from this point and disposes them in OnFormClosed.
@@ -2607,15 +2608,16 @@ static class Theme
     // used to create new ones, trying several names each time, and leave them for the garbage collector.
     static readonly Dictionary<string, Font> fonts = new Dictionary<string, Font>();
 
-    public static Font UiFont(float size, FontStyle style = FontStyle.Regular, bool display = false)
+    public static Font UiFont(float size, FontStyle style = FontStyle.Regular, bool display = false, float scale = 0)
     {
-        string key = size + "|" + style + "|" + display + "|" + FontScale;
+        if (scale <= 0) scale = FontScale;
+        string key = size + "|" + style + "|" + display + "|" + scale;
         Font cached;
         if (fonts.TryGetValue(key, out cached)) return cached;
-        return fonts[key] = MakeUiFont(size, style, display);
+        return fonts[key] = MakeUiFont(size, style, display, scale);
     }
 
-    static Font MakeUiFont(float size, FontStyle style, bool display)
+    static Font MakeUiFont(float size, FontStyle style, bool display, float scale)
     {
         foreach (string name in display
             ? new[] { "Segoe UI Variable Display Semib", "Segoe UI Variable Display", "Segoe UI Semibold", "Segoe UI" }
@@ -2623,13 +2625,13 @@ static class Theme
         {
             try
             {
-                var f = new Font(name, size * FontScale, style);
+                var f = new Font(name, size * scale, style);
                 if (f.Name == name) return f;
                 f.Dispose();
             }
             catch { }
         }
-        return new Font("Segoe UI", size * FontScale, style);
+        return new Font("Segoe UI", size * scale, style);
     }
 
     public static int ToBgr(Color c) { return c.R | (c.G << 8) | (c.B << 16); }
@@ -2637,14 +2639,16 @@ static class Theme
     // The look a Desktop icon is drawn in; when it changes, the icons are redrawn.
     public static string LookSig { get { return (Light ? "light" : "dark") + "-" + (Glass ? "glass" : "solid") + "-g" + (Grid3 ? "3" : "2") + "-c" + (Sharp ? "s" : "r") + "-2"; } }
 
-    // Windows 11's icon font (Segoe Fluent Icons), or Segoe MDL2 Assets on older systems
-    public static Font IconFont(float size)
+    // Windows 11's icon font (Segoe Fluent Icons), or Segoe MDL2 Assets on older systems.
+    // scale is the owning window's DPI scale; each distinct size/scale pair is cached once.
+    public static Font IconFont(float size, float scale = 0)
     {
-        string key = "icon|" + size + "|" + FontScale;
+        if (scale <= 0) scale = FontScale;
+        string key = "icon|" + size + "|" + scale;
         Font cached;
         if (fonts.TryGetValue(key, out cached)) return cached;
-        var f = new Font("Segoe Fluent Icons", size * FontScale);
-        if (f.Name != "Segoe Fluent Icons") { f.Dispose(); f = new Font("Segoe MDL2 Assets", size * FontScale); }
+        var f = new Font("Segoe Fluent Icons", size * scale);
+        if (f.Name != "Segoe Fluent Icons") { f.Dispose(); f = new Font("Segoe MDL2 Assets", size * scale); }
         return fonts[key] = f;
     }
 }
@@ -2929,7 +2933,7 @@ class CloseButton : Control
 {
     bool hover;
     public bool Gear;
-    static Font gearFont;
+    Font gearFont;
     public CloseButton()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
@@ -2974,20 +2978,19 @@ class CloseButton : Control
         if (Gear)
         {
             // Windows 11's own settings glyph (Segoe Fluent Icons; MDL2 Assets on older systems)
-            if (gearFont == null)
-            {
-                gearFont = Theme.IconFont(9.5f);
-            }
+            float scale = FolderForm.ScaleOf(this);
+            if (gearFont == null || Math.Abs(gearFont.Size - 9.5f * scale) > 0.1f)
+                gearFont = Theme.IconFont(9.5f, scale);
             FolderForm.TextCentered(g, "", gearFont, GearRect(), hover ? Theme.Fg : Theme.Fg2);
         }
     }
 
     // The gear glyph's ink isn't centred in its font box: measure where it really lands once and
     // shift it so its middle sits exactly on the ring's middle.
-    Size gearShiftFor; Point gearShift;
+    Size gearShiftFor; Font gearShiftFont; Point gearShift;
     Rectangle GearRect()
     {
-        if (gearShiftFor != Size) { gearShift = InkShift("", gearFont, Size); gearShiftFor = Size; }
+        if (gearShiftFor != Size || gearShiftFont != gearFont) { gearShift = InkShift("", gearFont, Size); gearShiftFor = Size; gearShiftFont = gearFont; }
         return new Rectangle(gearShift.X, gearShift.Y, Width, Height);
     }
 
@@ -3299,11 +3302,18 @@ class FolderForm : Form, IGlassHost, IDecoHost
 
     public static float GlobalS = 1f;   // compatibility scale for static rendering and other window types
     public float S = GlobalS;           // this folder's scale; only its own DPI notification changes it
+    Font UiFont(float size, FontStyle style = FontStyle.Regular, bool display = false) { return Theme.UiFont(size, style, display, S); }
 
     public static float ScaleOf(Control c)
     {
         FolderForm f = c == null ? null : c.FindForm() as FolderForm;
-        return f == null ? GlobalS : f.S;
+        if (f != null) return f.S;
+        IFolderChild child = c == null ? null : c.FindForm() as IFolderChild;
+        return child != null && child.Folder != null ? child.Folder.S : GlobalS;
+    }
+    public static void TextOnColorFor(Control c, Graphics g, string text, Font font, Rectangle r, Color textColor, Color bg)
+    {
+        TextOnColor(g, text, font, r, textColor, bg, ScaleOf(c));
     }
 
     public void ApplyDpiScale(int dpi)
@@ -3313,6 +3323,8 @@ class FolderForm : Form, IGlassHost, IDecoHost
         S = ns;
         try
         {
+            Font = UiFont(9f); titleBox.Font = UiFont(12f, FontStyle.Regular, true);
+            foreach (var tile in grid.Controls.OfType<Tile>()) tile.Font = Font;
             Rebuild();
 #if MOVETEST
             DpiRebuildsForTest++;
@@ -3328,11 +3340,33 @@ class FolderForm : Form, IGlassHost, IDecoHost
 #if MOVETEST
             if (WorkAreaOverrideForTest.HasValue) return WorkAreaOverrideForTest.Value;
 #endif
-            return Screen.FromPoint(Cursor.Position).WorkingArea;
+            return IsHandleCreated && Width > 0 && Height > 0 ? Screen.FromControl(this).WorkingArea :
+                Screen.FromPoint(OpenAt.HasValue ? OpenAt.Value : Location).WorkingArea;
+        }
+    }
+    // Real monitor work area used for layout. Only a WM_DPICHANGED transition pins this to the
+    // target monitor (Screen.FromRectangle(suggested)); the suggested window rect itself is never
+    // treated as a work area.
+    Rectangle? layoutWorkAreaOverride;
+    Rectangle LayoutWorkArea { get { return layoutWorkAreaOverride ?? CurrentWorkArea; } }
+    bool HasLayoutWorkAreaOverride
+    {
+        get
+        {
+#if MOVETEST
+            if (WorkAreaOverrideForTest.HasValue) return true;
+#endif
+            return layoutWorkAreaOverride.HasValue;
         }
     }
 #if MOVETEST
     public static Rectangle? WorkAreaOverrideForTest;
+    public Rectangle LayoutWorkAreaForTest { get { return LayoutWorkArea; } }
+    public int ColsForTest { get { return Cols; } }
+    public int VisibleRowsForTest { get { return VisibleRowLimit; } }
+    public int TileWidthForTest { get { return TileW; } }
+    public int TileHeightForTest { get { return TileH; } }
+    public void TestRebuild() { Rebuild(); }
 #endif
     int Cols
     {
@@ -3340,10 +3374,10 @@ class FolderForm : Form, IGlassHost, IDecoHost
         {
             try
             {
-                int available = CurrentWorkArea.Width - Px(34);
-                return Math.Max(2, Math.Min(MaxCols, available / Math.Max(1, TileW)));
+                int available = LayoutWorkArea.Width - Px(28);
+                return Math.Max(1, Math.Min(MaxCols, available / Math.Max(1, TileW)));
             }
-            catch { return MaxCols; }
+            catch { return 1; }
         }
     }
     int VisibleRowLimit
@@ -3352,7 +3386,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
         {
             try
             {
-                int available = CurrentWorkArea.Height - Px(88);
+                int available = LayoutWorkArea.Height - Px(88);
                 return Math.Max(1, Math.Min(MaxRows, available / Math.Max(1, TileH)));
             }
             catch { return MaxRows; }
@@ -3384,8 +3418,24 @@ class FolderForm : Form, IGlassHost, IDecoHost
     DateTime pointerAwaySince = DateTime.MaxValue;
 
     int Px(float v) { return (int)Math.Round(v * S); }
-    int TileW { get { return Px(76); } }
-    int TileH { get { return Px(92); } }
+    int TileW
+    {
+        get
+        {
+            int normal = Px(76);
+            try { return Math.Max(Px(36), Math.Min(normal, LayoutWorkArea.Width - Px(28))); }
+            catch { return normal; }
+        }
+    }
+    int TileH
+    {
+        get
+        {
+            int normal = Px(92);
+            try { return Math.Max(Px(48), Math.Min(normal, LayoutWorkArea.Height - Px(84))); }
+            catch { return normal; }
+        }
+    }
 
     public FolderForm(string id, string filePath)
     {
@@ -3404,7 +3454,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
             BackColor = (Theme.Glass ? Theme.Panel : Theme.Bg); Region = RoundRegion();
         }
         ForeColor = Theme.Fg;
-        Font = Theme.UiFont(9f);
+        Font = UiFont(9f);
         KeyPreview = true;
         AllowDrop = true;
         ShowInTaskbar = false;
@@ -3416,7 +3466,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
         titleBox.BorderStyle = BorderStyle.None;
         titleBox.BackColor = Theme.Ink08;
         titleBox.ForeColor = Theme.Fg;
-        titleBox.Font = Theme.UiFont(12f, FontStyle.Regular, true);
+        titleBox.Font = UiFont(12f, FontStyle.Regular, true);
         titleBox.TextAlign = HorizontalAlignment.Left;
         titleBox.TabStop = false;
         titleBox.Visible = false;
@@ -3465,7 +3515,12 @@ class FolderForm : Form, IGlassHost, IDecoHost
 
     protected override void OnLoad(EventArgs e)
     {
-        if (OpenAt.HasValue) Location = OpenAt.Value;
+        Rebuild();
+        if (OpenAt.HasValue)
+        {
+            ClampLocationToWorkArea(OpenAt.Value);
+            OpenAt = null;   // one-shot startup position: later rebuilds keep the user's location
+        }
         Opacity = 0;   // fades in once shown (see AnimateIn)
         base.OnLoad(e);
         StartPendingIconLoads();
@@ -4137,27 +4192,94 @@ class FolderForm : Form, IGlassHost, IDecoHost
         finally { if (File.Exists(staged)) { try { File.Delete(staged); } catch { } } }
     }
 
+    static string lastAbsorbSignature, absorbLogFingerprint;
+    static void AbsorbLog(string text)
+    {
+        string fingerprint = HoverWatcher.RedactLogPaths(text);
+        if (fingerprint == absorbLogFingerprint) return;
+        absorbLogFingerprint = fingerprint;
+        HoverWatcher.Log(text);
+    }
+    static bool TryAbsorbInputSignature(out string signature, out List<string> knownBaskets)
+    {
+        signature = null;
+        knownBaskets = null;
+        var text = new StringBuilder();
+        foreach (string root in new[] { Mover.UserDesktopDir(), Mover.CommonDesktopDirForDedup() })
+        {
+            text.Append(root).Append('\n');
+            if (!Directory.Exists(root)) continue;
+            foreach (string path in Directory.GetFileSystemEntries(root))
+            {
+                string ext = Path.GetExtension(path);
+                if (!ext.Equals(".lnk", StringComparison.OrdinalIgnoreCase) && !ext.Equals(".url", StringComparison.OrdinalIgnoreCase) && !ext.Equals(Installer.Ext, StringComparison.OrdinalIgnoreCase)) continue;
+                var info = new FileInfo(path);
+                text.Append(path).Append('|').Append(info.Length).Append('|').Append(info.LastWriteTimeUtc.Ticks).Append('\n');
+            }
+        }
+        string storage = Mover.Dir;
+        if (Directory.Exists(storage))
+            foreach (string path in Directory.GetFileSystemEntries(storage))
+            {
+                string ext = Path.GetExtension(path);
+                if (!ext.Equals(".lnk", StringComparison.OrdinalIgnoreCase) && !ext.Equals(".url", StringComparison.OrdinalIgnoreCase)) continue;
+                var info = new FileInfo(path);
+                text.Append(path).Append('|').Append(info.Length).Append('|').Append(info.LastWriteTimeUtc.Ticks).Append('\n');
+            }
+        bool failed;
+        knownBaskets = ReadNonDesktopKnownBaskets(out failed);
+        if (failed) return false;
+        foreach (string path in knownBaskets)
+        {
+            if (!File.Exists(path)) continue;
+            var info = new FileInfo(path);
+            text.Append(path).Append('|').Append(info.Length).Append('|').Append(info.LastWriteTimeUtc.Ticks).Append('\n');
+        }
+        foreach (string path in KeepDesktopPaths()) text.Append("keep|").Append(path).Append('\n');
+        signature = text.ToString();
+        return true;
+    }
+#if MOVETEST
+    public static int AbsorbFullScansForTest;
+    public static int AbsorbCacheSkipsForTest;
+    public static void ResetAbsorbScanCacheForTest() { lastAbsorbSignature = null; }
+#endif
     public static void AbsorbRecreatedDesktopShortcuts()
     {
         if (!Settings.AutoAbsorb) return;
         try
         {
+            string signature;
+            List<string> knownBaskets;
+            if (!TryAbsorbInputSignature(out signature, out knownBaskets)) { AbsorbLog("absorb: input snapshot unavailable; retry next interval"); return; }
+            if (signature == lastAbsorbSignature)
+            {
+#if MOVETEST
+                AbsorbCacheSkipsForTest++;
+#endif
+                return;
+            }
+#if MOVETEST
+            AbsorbFullScansForTest++;
+#endif
+            bool scanComplete = true;
+            bool referenceUnknown = false;
+        {
             // Explorer merges the personal and shared Desktop namespaces. A stored app may be
             // recreated in either directory, so discover baskets and updater links across both.
             var roots = new List<string> { Mover.UserDesktopDir(), Mover.CommonDesktopDirForDedup() };
             var storedLinks = new List<string>();
-            bool scanFailed;
             var baskets = new List<string>();
             foreach (var root in roots)
             {
                 if (!Directory.Exists(root)) continue;
                 foreach (var f in Directory.GetFiles(root, "*.appfolder")) if (!baskets.Contains(f, StringComparer.OrdinalIgnoreCase)) baskets.Add(f);
             }
-            foreach (var f in ReadNonDesktopKnownBaskets(out scanFailed)) if (!baskets.Contains(f, StringComparer.OrdinalIgnoreCase)) baskets.Add(f);
+            foreach (var f in knownBaskets) if (!baskets.Contains(f, StringComparer.OrdinalIgnoreCase)) baskets.Add(f);
             foreach (var f in baskets)
             {
                 var basketLines = ConfigLines(f);
-                if (basketLines == null) { HoverWatcher.Log("absorb: unreadable basket skipped " + f); continue; }
+                if (basketLines == null) { scanComplete = false; AbsorbLog("absorb: unreadable basket skipped " + f); continue; }
                 foreach (var line in basketLines)
                 {
                     if (!line.StartsWith("item=", StringComparison.OrdinalIgnoreCase)) continue;
@@ -4168,7 +4290,6 @@ class FolderForm : Form, IGlassHost, IDecoHost
             }
             var keep = KeepDesktopPaths();
             var referencedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            bool referenceUnknown = false;
             foreach (var basket in baskets)
             {
                 var lines = ConfigLines(basket);
@@ -4201,7 +4322,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
                     }
                     // Ambiguous same-name candidates are preserved. Never let directory order
                     // choose which user's stored shortcut is overwritten.
-                    if (matchCount != 1) { HoverWatcher.Log("absorb: no unique matching target; shortcut kept " + f + " matches=" + matchCount); continue; }
+                    if (matchCount != 1) { if (matchCount > 1) AbsorbLog("absorb: ambiguous matching targets; shortcut kept " + f + " matches=" + matchCount); continue; }
                     // Baskets may reference this desktop link directly (e.g. a formerly protected
                     // reference). Absorbing it would delete the physical target they point at.
                     int desktopRef = referencedPaths.Contains(f) ? 1 : referenceUnknown ? ReferenceStateElsewhere("", f) : 0;
@@ -4211,7 +4332,13 @@ class FolderForm : Form, IGlassHost, IDecoHost
                     {
                         HoverWatcher.Log("absorb: updater-recreated desktop link folded into storage " + Path.GetFileName(f));
                     }
-                    else HoverWatcher.Log("absorb: failed " + f + " " + foldError);
+                    else
+                    {
+                        // A failed fold must never be remembered as a completed scan: the next
+                        // interval retries with the same inputs instead of skipping forever.
+                        scanComplete = false;
+                        HoverWatcher.Log("absorb: failed " + f + " " + foldError);
+                    }
                 }
             }
             // Also collapse a duplicate shown by Explorer's merged personal+shared namespace when
@@ -4244,11 +4371,17 @@ class FolderForm : Form, IGlassHost, IDecoHost
                     string error;
                     if (FoldDesktopLinkWithBackup(duplicate, survivor, out error))
                         HoverWatcher.Log("absorb: merged shared/personal duplicate " + duplicate + " -> " + survivor);
-                    else HoverWatcher.Log("absorb: shared/personal duplicate retained " + duplicate + " " + error);
+                    else
+                    {
+                        scanComplete = false;
+                        HoverWatcher.Log("absorb: shared/personal duplicate retained " + duplicate + " " + error);
+                    }
                 }
             }
         }
-        catch (Exception ex) { HoverWatcher.Log("absorb: scan failed " + ex.GetType().Name); }
+            if (scanComplete && !referenceUnknown) lastAbsorbSignature = signature;
+        }
+        catch (Exception ex) { AbsorbLog("absorb: scan failed " + ex.GetType().Name); }
     }
 
     void PickUpOutsideChanges()
@@ -5686,6 +5819,10 @@ class FolderForm : Form, IGlassHost, IDecoHost
 
     void Rebuild()
     {
+        int oldCols = Cols, oldTileH = Math.Max(1, TileH);
+        int firstVisible = Math.Max(0, scrollY / oldTileH * oldCols);
+        int rowOffset = Math.Max(0, scrollY % oldTileH);
+        double rowFraction = rowOffset / (double)oldTileH;
         // G129: keep the shared icon cache across ordinary rebuilds. Clearing it on every
         // open forced synchronous Shell extraction for every tile and made opens stall.
         // Explicit icon refresh/rebuild paths still reload changed or missing icons.
@@ -5731,19 +5868,31 @@ class FolderForm : Form, IGlassHost, IDecoHost
 
         int rows = Math.Max(1, (n + Cols - 1) / Cols);
         int visRows = Math.Min(rows, VisibleRowLimit);
-        int pad = Px(14), head = Px(56), btn = Px(28);
+        int pad = Math.Min(Px(14), Math.Max(0, LayoutWorkArea.Width / 10));
+        int head = Math.Min(Px(56), Math.Max(Px(26), LayoutWorkArea.Height / 8));
+        int btn = Math.Min(Px(28), Math.Max(12, (Cols * TileW - pad - Px(18)) / 3));
         // the grid holds the whole content; the viewport clips it, so a scroll moves ONE control
         view.SetBounds(pad, head, Cols * TileW, visRows * TileH);
         grid.SetBounds(0, -scrollY, Cols * TileW, rows * TileH);
+        if (items.Count > 0)
+        {
+            int newRow = Math.Min(firstVisible, items.Count - 1) / Cols;
+            scrollY = newRow * TileH + (int)Math.Round(rowFraction * TileH);
+            scrollPos = scrollGoal = scrollY; scrollVel = 0;
+        }
         UpdateVirtualTiles(true);
         ClampScroll();
         // header: name on the left (click to rename), settings gear and close X on the right
-        closeBtn.SetBounds(view.Right - btn - Px(4), Px(16), btn, btn);
-        gearBtn.SetBounds(closeBtn.Left - btn - Px(8), Px(16), btn, btn);
+        closeBtn.SetBounds(view.Right - btn - Px(4), Math.Max(2, (head - btn) / 2), btn, btn);
+        gearBtn.SetBounds(Math.Max(pad, closeBtn.Left - btn - Math.Min(Px(8), 4)), closeBtn.Top, btn, btn);
         int th = titleBox.PreferredHeight;
-        titleBox.SetBounds(pad + Px(8), Px(16) + (btn - th) / 2, gearBtn.Left - pad - Px(18), th);
-        titleRect = new Rectangle(titleBox.Left, Px(16), titleBox.Width, btn);
+        int titleWidth = Math.Max(1, gearBtn.Left - pad - Px(8));
+        titleBox.SetBounds(pad + Math.Min(Px(8), 4), Math.Max(0, (head - th) / 2), Math.Max(1, titleWidth - Math.Min(Px(8), 4)), th);
+        titleRect = new Rectangle(titleBox.Left, Math.Max(0, (head - btn) / 2), titleBox.Width, btn);
         ClientSize = new Size(view.Right + pad, view.Bottom + pad);
+        // OpenAt is a one-shot startup position applied by OnLoad; later rebuilds keep wherever
+        // the user moved the window, clamped only to the monitor it is on now.
+        if (IsHandleCreated || HasLayoutWorkAreaOverride) ClampLocationToWorkArea(Location);
         if (Theme.Glass) { TransparencyKey = Color.Empty; try { Region = RoundRegion(); } catch { } if (IsHandleCreated && Visible) { timerRefresh.Stop(); timerRefresh.Start(); } }
         else { TransparencyKey = Color.Empty; try { Region = RoundRegion(); } catch { } }
         Invalidate(true);
@@ -5911,9 +6060,22 @@ class FolderForm : Form, IGlassHost, IDecoHost
         if (GetAsyncKeyState(0x1B) < 0) { CancelDirectDrag("escape"); return; }
         if (GetAsyncKeyState(0x01) < 0) return;
         directTimer.Stop();
+        if (directDropResolving) return;
+        directDropResolving = true;
+        Point releasePoint = Cursor.Position;
+        HoverWatcher.ResolveBasketAt(this, releasePoint, (target, onDesktop, completed) =>
+        {
+            directDropResolving = false;
+            if (!directActive || IsDisposed) return;
+            if (!completed) { directTimer.Start(); return; }   // Explorer busy: retry, never treat as empty Desktop
+            FinishDirectDrop(releasePoint, target, onDesktop);
+        });
+    }
+    bool directDropResolving;
+    void FinishDirectDrop(Point p, string target, bool onDesktop)
+    {
         var it = directItem;
         string old = directOld;
-        Point p = Cursor.Position;
         bool directJournalOwner;
         string directJournal = OpJournal.BeginAmbient("direct", filePath ?? cfgPath, out directJournalOwner);
         if (directJournal == null && !OpJournal.Suppress) { CancelDirectDrag("journal unavailable"); return; }
@@ -5922,7 +6084,6 @@ class FolderForm : Form, IGlassHost, IDecoHost
         directJournalWriteFailed = false;
         try
         {
-            string target = HoverWatcher.BasketAt(p);
             if (!string.IsNullOrEmpty(target))
             {
                 if (string.Equals(target, filePath, StringComparison.OrdinalIgnoreCase)) { CancelDirectDrag("own basket"); return; }
@@ -5947,7 +6108,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
                 HoverWatcher.Log("drag-out: direct to basket " + target);
                 return;
             }
-            if (HoverWatcher.DesktopIconsAt(p) != IntPtr.Zero)
+            if (onDesktop)
             {
                 if (!Mover.IsStored(old))
                 {
@@ -6090,6 +6251,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
 
     void CleanupDirectDrag()
     {
+        directDropResolving = false;
         directTimer.Stop();
         if (directGhost != null) { try { directGhost.Close(); directGhost.Dispose(); } catch { } directGhost = null; }
         directItem = null; directOld = null; directActive = false;
@@ -6251,7 +6413,8 @@ class FolderForm : Form, IGlassHost, IDecoHost
         if (e.Delta == 0) { RequestDecos(); return; }
         double max = Math.Max(0, ContentHeight() - view.ClientSize.Height);
         if (max <= 0) return;
-        double move = -e.Delta * 1.8;   // one notch ~1.6 rows: a desktop wheel should cover ground
+        double move = -e.Delta / 120.0 * Math.Max(1, SystemInformation.MouseWheelScrollLines) * TileH + wheelRemainder;
+        wheelRemainder = move - Math.Truncate(move);
         double want = scrollGoal + move, goal = Math.Max(0, Math.Min(max, want));
         if (want != goal) scrollVel = Math.Sign(want - goal) * Math.Min(500, Math.Abs(want - goal) * 6);
         scrollGoal = goal;
@@ -6261,6 +6424,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
 
     // ---- MacDock-style motion: damped wheel glide with rubber-band ends, hover magnification ----
     double scrollPos, scrollGoal, scrollVel;
+    double wheelRemainder;
     readonly SmoothTimer macTimer = new SmoothTimer();
     readonly Stopwatch macClock = new Stopwatch();
     bool macRunning, wasHot, wasScrolling;
@@ -7404,16 +7568,17 @@ class FolderForm : Form, IGlassHost, IDecoHost
         float previous = S;
         try
         {
-            foreach (float scale in new[] { 1f, 1.25f, 1.5f })
-                foreach (var area in new[] { new Rectangle(0, 0, 1920, 1080), new Rectangle(0, 0, 800, 600), new Rectangle(0, 0, 480, 720) })
+            foreach (float scale in new[] { 1f, 1.25f, 1.5f, 2f })
+                foreach (var area in new[] { new Rectangle(0, 0, 1920, 1080), new Rectangle(0, 0, 1707, 960), new Rectangle(0, 0, 800, 600), new Rectangle(0, 0, 480, 720) })
                 {
                     S = scale; WorkAreaOverrideForTest = area; Rebuild();
                     bool fit = ClientSize.Width <= area.Width && ClientSize.Height <= area.Height;
+                    bool inArea = area.Contains(Bounds);
                     bool header = titleBox.Left >= 0 && titleBox.Right <= gearBtn.Left && gearBtn.Right <= closeBtn.Left && closeBtn.Right <= ClientSize.Width;
                     bool tiles = true;
                     foreach (Tile tile in grid.Controls.OfType<Tile>())
                         if (tile.Left < 0 || tile.Top < 0 || tile.Right > grid.Width || tile.Bottom > grid.Height || tile.Width != TileW || tile.Height != TileH) tiles = false;
-                    report.AppendLine("scale=" + scale + " area=" + area.Width + "x" + area.Height + " cols=" + Cols + " rows=" + VisibleRowLimit + " fit=" + fit + " header=" + header + " tiles=" + tiles);
+                    report.AppendLine("scale=" + scale + " area=" + area.Width + "x" + area.Height + " cols=" + Cols + " rows=" + VisibleRowLimit + " fit=" + fit + " inArea=" + inArea + " header=" + header + " tiles=" + tiles);
                 }
         }
         finally { S = previous; WorkAreaOverrideForTest = null; Rebuild(); }
@@ -7511,6 +7676,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
         return "width=" + r.Width + " height=" + r.Height + " x=" + r.X + " y=" + r.Y;
     }
     public int DpiRebuildsForTest;
+    public int DpiChangedCountForTest;
     public Rectangle DpiRectForTest;
     public void TestDpiChanged(int dpi, Rectangle suggested)
     {
@@ -9010,14 +9176,42 @@ class FolderForm : Form, IGlassHost, IDecoHost
     {
         var c = Cursor.Position;
         var wa = Screen.FromPoint(c).WorkingArea;
-        int x = Math.Max(wa.Left + 8, Math.Min(c.X - Width / 2, wa.Right - Width - 8));
-        int y = Math.Max(wa.Top + 8, Math.Min(c.Y - Height / 2, wa.Bottom - Height - 8));
+        ClampLocationToWorkArea(new Point(c.X - Width / 2, c.Y - Height / 2), wa);
+    }
+    void ClampLocationToWorkArea(Point desired)
+    {
+#if MOVETEST
+        if (WorkAreaOverrideForTest.HasValue) { ClampLocationToWorkArea(desired, WorkAreaOverrideForTest.Value); return; }
+#endif
+        if (layoutWorkAreaOverride.HasValue) { ClampLocationToWorkArea(desired, layoutWorkAreaOverride.Value); return; }
+        ClampLocationToWorkArea(desired, Screen.FromPoint(desired).WorkingArea);
+    }
+    void ClampLocationToWorkArea(Point desired, Rectangle wa)
+    {
+        int margin = Math.Min(Px(8), Math.Max(0, wa.Width / 8));
+        int minX = wa.Left + margin, maxX = wa.Right - Width - margin;
+        int minY = wa.Top + margin, maxY = wa.Bottom - Height - margin;
+        // A window that only fits without the margin must still stay inside the work area.
+        if (maxX < minX) { minX = wa.Left; maxX = Math.Max(wa.Left, wa.Right - Width); }
+        if (maxY < minY) { minY = wa.Top; maxY = Math.Max(wa.Top, wa.Bottom - Height); }
+        int x = Math.Max(minX, Math.Min(desired.X, maxX));
+        int y = Math.Max(minY, Math.Min(desired.Y, maxY));
         Location = new Point(x, y);
     }
 
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        try
+        {
+            uint dpi = Native.GetDpiForWindow(Handle);
+            if (dpi > 0 && Math.Abs(dpi / 96f - S) > 0.001f)
+            {
+                S = dpi / 96f; Font = UiFont(9f); titleBox.Font = UiFont(12f, FontStyle.Regular, true);
+                BeginInvoke((Action)(() => { if (!IsDisposed) Rebuild(); }));
+            }
+        }
+        catch { }
         int round = Theme.Sharp ? 1 : 2; // DWMWCP_DONOTROUND vs DWMWCP_ROUND
         bool ok = false;
         try { ok = Native.DwmSetWindowAttribute(Handle, 33, ref round, 4) == 0; } catch { }
@@ -9195,12 +9389,20 @@ class FolderForm : Form, IGlassHost, IDecoHost
     // Hover-opened folders close as soon as the pointer moves away, unless you've started using them.
     static readonly Dictionary<string, DateTime> basketStamps = new Dictionary<string, DateTime>();
     public static bool PanelDragging;   // one of our panels owns an OLE drag on this thread
+    static int basketStampScansForTest;
     public static void CheckBasketStamps()
     {
         try
         {
-            string dir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-            var current = new HashSet<string>(Directory.GetFiles(dir, "*" + Installer.Ext), StringComparer.OrdinalIgnoreCase);
+#if MOVETEST
+            basketStampScansForTest++;
+#endif
+            var current = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string dir in new[] { Mover.UserDesktopDir(), Mover.CommonDesktopDirForDedup() })
+            {
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+                foreach (string f in Directory.GetFiles(dir, "*" + Installer.Ext)) current.Add(f);
+            }
             foreach (var f in current)
             {
                 var st = File.GetLastWriteTimeUtc(f);
@@ -9209,7 +9411,6 @@ class FolderForm : Form, IGlassHost, IDecoHost
                 basketStamps[f] = st;
                 if (old != default(DateTime)) { HoverWatcher.Log("iconrefresh: queued " + Path.GetFileName(f)); FolderForm.QueueIconRefresh(); }
             }
-            // Do not retain deleted baskets forever in the all-day helper.
             var stale = new List<string>();
             foreach (var key in basketStamps.Keys) if (!current.Contains(key)) stale.Add(key);
             foreach (var key in stale) basketStamps.Remove(key);
@@ -9245,19 +9446,33 @@ class FolderForm : Form, IGlassHost, IDecoHost
     protected override void WndProc(ref Message m)
     {
         base.WndProc(ref m);
-        if (m.Msg == 0x02E0) // WM_DPICHANGED: adopt suggested rect + new scale
+        if (m.Msg == 0x02E0) // WM_DPICHANGED: adopt the suggested position + new scale on the real monitor
         {
+#if MOVETEST
+            DpiChangedCountForTest++;
+#endif
             int dpi = (int)((long)m.WParam & 0xFFFF);
+            Rectangle suggested = Rectangle.Empty;
             try
             {
                 var nr = (NativeRect)Marshal.PtrToStructure(m.LParam, typeof(NativeRect));
-                Bounds = Rectangle.FromLTRB(nr.Left, nr.Top, nr.Right, nr.Bottom);
+                suggested = Rectangle.FromLTRB(nr.Left, nr.Top, nr.Right, nr.Bottom);
             }
             catch { }
+            // The suggested rectangle is a window Bounds suggestion, never a work area: laying the
+            // grid out against it would shrink the window at 150%/200%. Use the real monitor work
+            // area that contains the suggested position instead.
+            Rectangle? previousOverride = layoutWorkAreaOverride;
+            if (!suggested.IsEmpty) layoutWorkAreaOverride = Screen.FromRectangle(suggested).WorkingArea;
+            try
+            {
+                if (!suggested.IsEmpty) Bounds = suggested;
 #if MOVETEST
-            DpiRectForTest = Bounds;   // capture the suggested LTRB after assignment and before Rebuild sizing
+                DpiRectForTest = Bounds;
 #endif
-            this.ApplyDpiScale(dpi);   // G145: rebuild only the window that received WM_DPICHANGED
+                this.ApplyDpiScale(dpi);
+            }
+            finally { layoutWorkAreaOverride = previousOverride; }
             return;
         }
         if (m.Msg == 0x84 && (int)m.Result == 1) // WM_NCHITTEST -> HTCLIENT
@@ -9272,10 +9487,11 @@ class FolderForm : Form, IGlassHost, IDecoHost
     // colour goes behind the letters first, so their smooth edges blend into the colour rather than
     // into the see-through window's invisible background (which made them look jagged and heavy).
     // The patch matches the shape behind it, so it can't be seen.
-    public static void TextOnColor(Graphics g, string text, Font font, Rectangle r, Color textColor, Color bg)
+    public static void TextOnColor(Graphics g, string text, Font font, Rectangle r, Color textColor, Color bg, float scale = 0)
     {
+        float s = scale <= 0 ? GlobalS : scale;
         var size = TextRenderer.MeasureText(g, text, font, r.Size, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-        float pad = 3 * GlobalS, h = Math.Min(r.Height - 4 * GlobalS, size.Height + 2 * pad), w = Math.Min(r.Width - r.Height, size.Width + 2 * pad);
+        float pad = 3 * s, h = Math.Min(r.Height - 4 * s, size.Height + 2 * pad), w = Math.Min(r.Width - r.Height, size.Width + 2 * pad);
         // whole pixels, no smoothing: a soft patch edge would blend into the invisible background too
         var patch = Rectangle.Round(new RectangleF(r.X + (r.Width - w) / 2f, r.Y + (r.Height - h) / 2f, w, h));
         var oldMode = g.SmoothingMode;
@@ -9396,15 +9612,16 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
     Upd upd = Updater.Available ? Upd.Available : Upd.Idle;
     int updPct;
     string updError = "";
-    readonly Font titleFont = Theme.UiFont(11f, FontStyle.Regular, true);
-    readonly Font font = Theme.UiFont(9.5f);
-    readonly Font small = Theme.UiFont(8.5f);
-    static int Px(float v) { return (int)Math.Round(v * FolderForm.GlobalS); }
+    int Px(float v) { return (int)Math.Round(v * (folder == null ? FolderForm.GlobalS : folder.S)); }
+    readonly Font titleFont, font, small;
 
     public SettingsCard(FolderForm folder, Action<bool> setLook)
     {
         this.folder = folder;
         this.setLook = setLook;
+        titleFont = Theme.UiFont(11f, FontStyle.Regular, true, folder.S);
+        font = Theme.UiFont(9.5f, FontStyle.Regular, false, folder.S);
+        small = Theme.UiFont(8.5f, FontStyle.Regular, false, folder.S);
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
@@ -9615,7 +9832,7 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
         FolderForm.DrawLabel(g, "版本 " + Updater.CurrentText + " 开源版", font, new Rectangle(pad, updBtn.Y - Px(2), updBtn.Left - pad - Px(8), Px(20)), Theme.Fg, false);
         FolderForm.DrawLabel(g, UpdateStatus(), small, new Rectangle(pad, updBtn.Y + Px(17), updBtn.Left - pad - Px(4), Px(18)),
                              upd == Upd.Available ? Theme.Accent : upd == Upd.Failed ? Color.FromArgb(0xff, 0x8a, 0x8a) : Theme.Dim, false);
-        if (upd == Upd.Available) FolderForm.TextOnColor(g, UpdateButtonText(), font, updBtn, Color.Black, hot == 7 ? ControlPaint.Light(Theme.Accent, .25f) : Theme.Accent);
+        if (upd == Upd.Available) FolderForm.TextOnColorFor(this, g, UpdateButtonText(), font, updBtn, Color.Black, hot == 7 ? ControlPaint.Light(Theme.Accent, .25f) : Theme.Accent);
         else TextAt(g, UpdateButtonText(), font, updBtn, Theme.Fg);
     }
 
@@ -9687,7 +9904,7 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
 
     public void CollectDecos(List<Deco> list)
     {
-        float s = FolderForm.GlobalS;
+        float s = folder.S;
         if (hot == 0) list.Add(Soft(hoverRow, Px(10), Theme.Ink07));
         if (hot == 8) list.Add(Soft(animRow, Px(10), Theme.Ink07));
         Toggle(list, toggleRect, Settings.HoverOpen && Installer.IsInstalled);
@@ -9703,9 +9920,9 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
     }
 
     // Windows 11 toggle switch, in Prism's accent
-    static void Toggle(List<Deco> list, Rectangle t, bool on)
+    void Toggle(List<Deco> list, Rectangle t, bool on)
     {
-        float s = FolderForm.GlobalS;
+        float s = folder.S;
         list.Add(on ? Deco.Box(t, t.Height / 2f, Theme.Accent) : Deco.Outline(t, t.Height / 2f, Theme.Dim, 1.2f * s));
         float k = on ? t.Height - 8 * s : t.Height - 10 * s;
         float cx = on ? t.Right - t.Height / 2f : t.X + t.Height / 2f, cy = t.Y + t.Height / 2f;
@@ -9716,7 +9933,7 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
     void Segments(List<Deco> list, Rectangle a, Rectangle b, bool firstSelected, int firstHot)
     {
         var track = Rectangle.Union(a, b);
-        list.Add(Theme.Glass ? Deco.Outline(track, track.Height / 2f, Theme.Ink18, 1.2f * FolderForm.GlobalS) : Deco.Box(track, track.Height / 2f, Theme.Ink08));
+        list.Add(Theme.Glass ? Deco.Outline(track, track.Height / 2f, Theme.Ink18, 1.2f * folder.S) : Deco.Box(track, track.Height / 2f, Theme.Ink08));
         for (int i = 0; i < 2; i++)
         {
             var inner = Rectangle.Inflate(i == 0 ? a : b, -Px(3), -Px(3));
@@ -9727,15 +9944,15 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
     }
 
     // a soft highlight: filled on Solid, an outline on glass (a fill would look like a sticker)
-    static Deco Soft(Rectangle r, float rad, Color fill)
+    Deco Soft(Rectangle r, float rad, Color fill)
     {
-        return Theme.Glass ? Deco.Outline(r, rad, Theme.Ink18, 1.2f * FolderForm.GlobalS) : Deco.Box(r, rad, fill);
+        return Theme.Glass ? Deco.Outline(r, rad, Theme.Ink18, 1.2f * folder.S) : Deco.Box(r, rad, fill);
     }
 
     void SegmentText(Graphics g, Rectangle r, string text, bool selected)
     {
         var inner = Rectangle.Inflate(r, -Px(3), -Px(3));
-        if (selected) FolderForm.TextOnColor(g, text, font, inner, Color.Black, Theme.Accent);
+        if (selected) FolderForm.TextOnColorFor(this, g, text, font, inner, Color.Black, Theme.Accent);
         else TextAt(g, text, font, inner, Theme.Fg2);
     }
 
@@ -9750,7 +9967,7 @@ abstract class PrismPopup : Form, IGlassHost, IFolderChild, IDecoHost
     protected readonly FolderForm folder;
     protected GlassBackdrop glass;
     readonly float radius;
-    protected static int Px(float v) { return (int)Math.Round(v * FolderForm.GlobalS); }
+    protected int Px(float v) { return (int)Math.Round(v * (folder == null ? FolderForm.GlobalS : folder.S)); }
     public FolderForm Folder { get { return folder; } }
 
     protected PrismPopup(FolderForm folder, float radius)
@@ -9764,7 +9981,7 @@ abstract class PrismPopup : Form, IGlassHost, IFolderChild, IDecoHost
         KeyPreview = true;
         BackColor = Theme.Bg;
         ForeColor = Theme.Fg;
-        Font = Theme.UiFont(9.5f);
+        Font = Theme.UiFont(9.5f, FontStyle.Regular, false, folder == null ? FolderForm.GlobalS : folder.S);
         TransparencyKey = Theme.Key;
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
     }
@@ -9861,9 +10078,9 @@ abstract class PrismPopup : Form, IGlassHost, IFolderChild, IDecoHost
     public void GlassDrop(DragEventArgs e) { }
 
     // a soft highlight: filled on the solid look, an outline on glass (a fill would look like a sticker)
-    protected static Deco Highlight(Rectangle r, float rad)
+    protected Deco Highlight(Rectangle r, float rad)
     {
-        return Theme.Glass ? Deco.Outline(r, rad, Theme.Ink18, 1.2f * FolderForm.GlobalS) : Deco.Box(r, rad, Theme.Ink08);
+        return Theme.Glass ? Deco.Outline(r, rad, Theme.Ink18, 1.2f * folder.S) : Deco.Box(r, rad, Theme.Ink08);
     }
 
     // ---- shapes (see Deco): drawn smoothly in the glass layer, or painted here without it ----
@@ -9891,9 +10108,18 @@ class PrismMenu : PrismPopup
     readonly List<Entry> entries = new List<Entry>();
     int hot = -1;
     public Action Chosen;   // what was picked (run by the folder once the menu has gone)
-    static Font iconFont;
+    Font iconFont;          // this menu's glyph font, sized for its own window's DPI
 
     public PrismMenu(FolderForm folder) : base(folder, 12) { Cursor = Cursors.Hand; }
+    float IconScale { get { return folder == null ? FolderForm.GlobalS : folder.S; } }
+    Font EnsureIconFont()
+    {
+        float scale = IconScale;
+        if (iconFont == null || Math.Abs(iconFont.Size - 10.5f * scale) > 0.1f)
+            iconFont = Theme.IconFont(10.5f, scale);
+        return iconFont;
+    }
+    public Font TestIconFont() { return EnsureIconFont(); }
 
     public void Add(string text, char glyph, Action action, bool danger = false) { entries.Add(new Entry { Text = text, Glyph = glyph, Do = action, Danger = danger }); }
     public int PromoHot { set { hot = value; Refresh(); } }                    // for the demo GIF
@@ -9963,7 +10189,7 @@ class PrismMenu : PrismPopup
         var g = e.Graphics;
         g.Clear(Theme.Bg);
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        if (iconFont == null) iconFont = Theme.IconFont(10.5f);
+        Font glyphFont = EnsureIconFont();
         PaintDecos(g);
         for (int i = 0; i < entries.Count; i++)
         {
@@ -9971,7 +10197,7 @@ class PrismMenu : PrismPopup
             if (en.Separator) continue;
             Color c = en.Danger ? Color.FromArgb(0xff, 0x6b, 0x6b) : (i == hot ? Theme.Fg : Theme.Fg2);
             var gr = new Rectangle(en.Bounds.X + Px(8), en.Bounds.Y, Px(24), en.Bounds.Height);
-            FolderForm.TextCentered(g, en.Glyph.ToString(), iconFont, gr, en.Danger ? c : (i == hot ? Theme.Accent : Theme.Dim));
+            FolderForm.TextCentered(g, en.Glyph.ToString(), glyphFont, gr, en.Danger ? c : (i == hot ? Theme.Accent : Theme.Dim));
             var tr = new Rectangle(gr.Right + Px(8), en.Bounds.Y, en.Bounds.Right - gr.Right - Px(12), en.Bounds.Height);
             FolderForm.DrawLabel(g, en.Text, Font, tr, c, false);
         }
@@ -10000,20 +10226,21 @@ class PromptCard : PrismPopup
     readonly string caption, label;
     Rectangle field, okR, cancelR;
     int hot = -1;   // 0 OK, 1 Cancel
-    readonly Font titleFont = Theme.UiFont(11f, FontStyle.Regular, true);
-    readonly Font small = Theme.UiFont(8.5f);
+    readonly Font titleFont, small;
     public string Result;
 
     public PromptCard(FolderForm folder, string caption, string label, string value) : base(folder, 16)
     {
         this.caption = caption; this.label = label;
+        titleFont = Theme.UiFont(11f, FontStyle.Regular, true, folder.S);
+        small = Theme.UiFont(8.5f, FontStyle.Regular, false, folder.S);
         ClientSize = new Size(Px(340), Px(170));
         int pad = Px(16);
         field = new Rectangle(pad, Px(66), ClientSize.Width - 2 * pad, Px(34));
         box.BorderStyle = BorderStyle.None;
         box.BackColor = Theme.Ink08;
         box.ForeColor = Theme.Fg;
-        box.Font = Theme.UiFont(10f);
+        box.Font = Theme.UiFont(10f, FontStyle.Regular, false, folder.S);
         box.Text = value;
         box.SetBounds(field.X + Px(10), field.Y + (field.Height - box.PreferredHeight) / 2, field.Width - Px(20), box.PreferredHeight);
         Controls.Add(box);
@@ -10058,7 +10285,7 @@ class PromptCard : PrismPopup
     // the text field and the two pill buttons
     public override void CollectDecos(List<Deco> list)
     {
-        float s = FolderForm.GlobalS;
+        float s = folder.S;
         var f = Deco.Box(field, Px(9), Theme.Ink08);
         f.Stroke = box.Focused ? Theme.Accent : Theme.Ink18;
         f.StrokeW = 1.2f * s;
@@ -10072,7 +10299,7 @@ class PromptCard : PrismPopup
     {
         if (primary)   // black on the blue OK pill: blended into the blue, not the see-through background
         {
-            FolderForm.TextOnColor(g, text, Font, r, Color.Black, hover ? ControlPaint.Light(Theme.Accent, .25f) : Theme.Accent);
+            FolderForm.TextOnColorFor(this, g, text, Font, r, Color.Black, hover ? ControlPaint.Light(Theme.Accent, .25f) : Theme.Accent);
             return;
         }
         FolderForm.TextCentered(g, text, Font, r, Theme.Fg);
@@ -10649,7 +10876,7 @@ class GlassBackdrop : Form
     void LayoutGlass()
     {
         if (root == null) return;
-        float w = Width, h = Height, r = radius * FolderForm.GlobalS;
+        float w = Width, h = Height, r = radius * FolderForm.ScaleOf(Host);
         var size = new System.Numerics.Vector2(w, h);
         root.Size = size;
         foreach (var v in sized) v.Size = size;
@@ -10742,7 +10969,8 @@ sealed class DropFeedbackWindow : NativeWindow, IDisposable
 #if MOVETEST
     public static int PresentedForTest;
 #endif
-    const string WindowClass = "PrysmFolder.DropFeedback";
+    readonly string windowClass;
+    internal static string WindowClassForTest;
     const uint WmShutdown = 0x8001;
     static readonly IntPtr Accepted = new IntPtr(0x50525953);
     readonly uint beginMessage, endMessage, claimMessage, releaseMessage;
@@ -10758,6 +10986,8 @@ sealed class DropFeedbackWindow : NativeWindow, IDisposable
 #endif
     public DropFeedbackWindow()
     {
+        windowClass = Environment.GetEnvironmentVariable("PRYSM_FEEDBACK_WINDOW");
+        if (string.IsNullOrEmpty(windowClass)) windowClass = WindowClassForTest ?? "PrysmFolder.DropFeedback";
         beginMessage = HoverWatcher.RegisterWindowMessage("PrysmFolder.DropFeedback.Begin");
         endMessage = HoverWatcher.RegisterWindowMessage("PrysmFolder.DropFeedback.End");
         claimMessage = HoverWatcher.RegisterWindowMessage("PrysmFolder.DropFeedback.Claim");
@@ -10771,7 +11001,7 @@ sealed class DropFeedbackWindow : NativeWindow, IDisposable
     {
         try
         {
-            CreateHandle(new CreateParams { ClassName = null, Caption = WindowClass, Style = 0 });
+            CreateHandle(new CreateParams { ClassName = null, Caption = windowClass, Style = 0 });
             var placeholder = new List<Image> { AbsorbFx.CreateDropPlaceholder(FolderForm.GlobalS) };
             reusableFx = new AbsorbFx(new Point(-30000, -30000), new Rectangle(-29968, -29968, 64, 64), placeholder, null);
             SetProp(reusableFx.Handle, "PrysmFolder.FeedbackPending", new IntPtr(1));
@@ -10900,23 +11130,283 @@ static class HoverWatcher
     {
         try
         {
-            IntPtr hwnd = FindWindow(null, "PrysmFolder.DropFeedback"), result;
+            IntPtr hwnd = FindWindow(null, Environment.GetEnvironmentVariable("PRYSM_FEEDBACK_WINDOW") ?? "PrysmFolder.DropFeedback"), result;
             return hwnd != IntPtr.Zero && SendMessageTimeout(hwnd, message, first, second, 0x0002, 50, out result) != IntPtr.Zero
                 && result == new IntPtr(0x50525953);
         }
         catch { return false; }
     }
-    static DateTime explorerBlockedUntil;
-    static IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l)
+    static readonly object explorerQueueSync = new object();
+    static readonly Queue<Action> explorerRequests = new Queue<Action>();
+    static Thread explorerWorker;
+    static bool explorerWorkerStopping;
+    static int explorerRequestsStarted, explorerRequestsFinished;
+    internal sealed class DesktopHitSnapshot
+    {
+        public long Sequence;
+        public Point Point;
+        public string Name;
+        public string Basket;
+        public Rectangle Bounds;
+        public bool Valid;
+    }
+    static DesktopHitSnapshot desktopHit = new DesktopHitSnapshot();
+    static readonly object desktopHitSync = new object();
+    internal static void ResetDesktopHitForTest() { lock (desktopHitSync) desktopHit = new DesktopHitSnapshot(); }
+    static long requestedHitSequence;
+    static Point pendingHitPoint;
+    static bool hitQueryQueued;
+    static readonly object basketGeometrySync = new object();
+    static Dictionary<string, Rectangle> basketGeometry = new Dictionary<string, Rectangle>(StringComparer.OrdinalIgnoreCase);
+    static DateTime basketGeometryUtc = DateTime.MinValue;
+    static IEnumerable<string> DesktopBasketFiles()
+    {
+        foreach (string root in new[] { Mover.UserDesktopDir(), Mover.CommonDesktopDirForDedup() })
+        {
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) continue;
+            foreach (string f in Directory.GetFiles(root, "*" + Installer.Ext)) yield return f;
+        }
+    }
+    static void RefreshBasketGeometry()
+    {
+        if ((DateTime.UtcNow - basketGeometryUtc).TotalMilliseconds < 750) return;
+        var next = new Dictionary<string, Rectangle>(StringComparer.OrdinalIgnoreCase);
+        bool complete = true;
+        IntPtr lv = FindDesktopList();
+        if (lv == IntPtr.Zero) return;   // unknown Explorer state: keep the last valid geometry
+        Attach(lv);
+        if (remote == IntPtr.Zero) return;
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var ambiguous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string file in DesktopBasketFiles())
+        {
+            string display = Path.GetFileNameWithoutExtension(file);
+            if (!names.ContainsKey(display)) names.Add(display, file);
+            else ambiguous.Add(display);
+        }
+        foreach (string display in ambiguous) names.Remove(display);
+        IntPtr answer;
+        if (!TrySendMessage(lv, 0x1004 /*LVM_GETITEMCOUNT*/, IntPtr.Zero, IntPtr.Zero, out answer)) return;
+        for (int i = 0; i < (int)answer; i++)
+        {
+            bool completed;
+            string name = IconNameOf(lv, i, out completed);
+            if (!completed) { complete = false; break; }
+            string file;
+            if (name == null || !names.TryGetValue(name, out file)) continue;
+            Rectangle rect;
+            if (!ItemRect(lv, i, 1, out rect)) { complete = false; break; }
+            next[file] = rect;
+        }
+        lock (basketGeometrySync)
+        {
+            if (complete) basketGeometry = next;
+            else foreach (var pair in next) basketGeometry[pair.Key] = pair.Value;
+            basketGeometryUtc = DateTime.UtcNow;
+        }
+    }
+    static string CachedBasketAt(Point point)
+    {
+        lock (basketGeometrySync)
+            foreach (var pair in basketGeometry)
+                if (pair.Value.Contains(point)) return pair.Key;
+        return null;
+    }
+    static bool QueueExplorerWork(Action work)
+    {
+        lock (explorerQueueSync)
+        {
+            if (explorerWorkerStopping || work == null) return false;
+            // Never drop queued work: completion callbacks (direct drag-out resolution) must run.
+            // High-frequency producers coalesce before they reach this queue (hit query and
+            // basket geometry refresh each keep at most one pending item), so it stays tiny.
+            explorerRequests.Enqueue(work);
+            if (explorerWorker == null)
+            {
+                var worker = new Thread(ExplorerWorkerLoop) { IsBackground = true, Name = "prysm-explorer-queries" };
+                try { worker.SetApartmentState(ApartmentState.STA); } catch { }
+                explorerWorker = worker;
+                worker.Start();
+            }
+            Monitor.Pulse(explorerQueueSync);
+            return true;
+        }
+    }
+    static bool basketGeometryRefreshQueued;
+    static void QueueBasketGeometryRefresh()
+    {
+        lock (explorerQueueSync)
+        {
+            if (basketGeometryRefreshQueued || explorerWorkerStopping) return;
+            basketGeometryRefreshQueued = true;
+        }
+        bool queued = QueueExplorerWork(() =>
+        {
+            lock (explorerQueueSync) basketGeometryRefreshQueued = false;
+            RefreshBasketGeometry();
+        });
+        if (!queued) { lock (explorerQueueSync) basketGeometryRefreshQueued = false; }
+    }
+    static void ExplorerWorkerLoop()
+    {
+        while (true)
+        {
+            Action work;
+            lock (explorerQueueSync)
+            {
+                while (explorerRequests.Count == 0)
+                {
+                    if (explorerWorkerStopping) { explorerWorker = null; return; }
+                    Monitor.Wait(explorerQueueSync);
+                }
+                work = explorerRequests.Dequeue();
+                explorerRequestsStarted++;
+            }
+            try { work(); }
+            catch (Exception ex) { Log("explorer worker: " + ex.GetType().Name); }
+            finally { lock (explorerQueueSync) explorerRequestsFinished++; }
+        }
+    }
+    static void RequestDesktopHit(Point point)
+    {
+        lock (explorerQueueSync)
+        {
+            if (hitQueryQueued && pendingHitPoint == point) return;
+            pendingHitPoint = point;
+            requestedHitSequence++;
+            if (hitQueryQueued) return;
+            hitQueryQueued = true;
+        }
+        bool queued = QueueExplorerWork(() =>
+        {
+            try
+            {
+                while (true)
+                {
+                    Point current;
+                    long sequence;
+                    lock (explorerQueueSync)
+                    {
+                        current = pendingHitPoint;
+                        sequence = requestedHitSequence;
+                    }
+#if MOVETEST
+                    var hitFault = HitQueryFaultForTest;
+                    if (hitFault != null) { HitQueryFaultForTest = null; hitFault(); }
+#endif
+                    IntPtr lv = DesktopIconsAt(current);
+                    bool queryCompleted = true;
+                    string name = null;
+                    Rectangle bounds = Rectangle.Empty;
+                    if (lv != IntPtr.Zero) queryCompleted = TryIconRectAt(current, out bounds, out name);
+                    string basket = queryCompleted ? FolderFileFor(name) : null;
+                    PublishDesktopHit(sequence, current, queryCompleted, name, bounds, basket);
+                    lock (explorerQueueSync)
+                    {
+                        if (requestedHitSequence == sequence) { hitQueryQueued = false; return; }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                // A fault must release the coalescing gate, or no later pointer move would ever
+                // update the hover snapshot again.
+                Log("explorer hit: " + ex.GetType().Name);
+                long sequence;
+                Point current;
+                lock (explorerQueueSync)
+                {
+                    sequence = requestedHitSequence;
+                    current = pendingHitPoint;
+                    hitQueryQueued = false;
+                }
+                PublishDesktopHit(sequence, current, false, null, Rectangle.Empty, null);
+            }
+        });
+        if (!queued) { lock (explorerQueueSync) hitQueryQueued = false; }
+    }
+    internal static void PublishDesktopHit(long sequence, Point point, bool completed, string name, Rectangle bounds, string basket)
+    {
+        lock (desktopHitSync)
+        {
+            if (sequence < desktopHit.Sequence) return;
+            desktopHit = completed ? new DesktopHitSnapshot
+            {
+                Sequence = sequence, Point = point, Valid = true,
+                Name = name, Basket = basket, Bounds = bounds
+            } : new DesktopHitSnapshot
+            {
+                Sequence = sequence, Point = point, Valid = false,
+                Name = desktopHit.Name, Basket = desktopHit.Basket, Bounds = desktopHit.Bounds
+            };
+        }
+    }
+    static void StopExplorerWorker()
+    {
+        Thread worker;
+        lock (explorerQueueSync)
+        {
+            explorerWorkerStopping = true;
+            explorerRequests.Clear();
+            hitQueryQueued = false;
+            basketGeometryRefreshQueued = false;
+            worker = explorerWorker;
+            Monitor.PulseAll(explorerQueueSync);
+        }
+        if (worker != null && Thread.CurrentThread != worker) worker.Join(1000);
+    }
+    internal static DesktopHitSnapshot LatestDesktopHit { get { lock (desktopHitSync) return desktopHit; } }
+#if MOVETEST
+    internal delegate bool SendMessageOverride(IntPtr h, uint msg, IntPtr w, IntPtr l, out IntPtr result);
+    internal static SendMessageOverride SendMessageOverrideForTest;
+    internal static Action HitQueryFaultForTest;
+    internal static void RequestDesktopHitForTest(Point point) { RequestDesktopHit(point); }
+    internal static bool QueueExplorerWorkForTest(Action work) { return QueueExplorerWork(work); }
+    public static bool TestSendMessage(IntPtr h, uint msg, out IntPtr result) { return TrySendMessage(h, msg, IntPtr.Zero, IntPtr.Zero, out result); }
+    public static int ExplorerTimeoutLogsForTest { get { return explorerTimeoutLogs; } }
+    public static int ExplorerRecoveryLogsForTest { get { return explorerRecoveryLogs; } }
+    public static void ResetExplorerQueryLogForTest() { explorerQueryFailing = false; explorerTimeoutLogs = 0; explorerRecoveryLogs = 0; }
+#endif
+    // Log state transitions only: one line when Explorer starts timing out, one when it recovers.
+    // The state resets on success, so a later timeout is reported again.
+    static bool explorerQueryFailing;
+    static int explorerTimeoutLogs, explorerRecoveryLogs;
+    static bool TrySendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l, out IntPtr result)
+    {
+        result = IntPtr.Zero;
+        bool ok;
+#if MOVETEST
+        var overrideHandler = SendMessageOverrideForTest;
+        if (overrideHandler != null) ok = overrideHandler(h, msg, w, l, out result);
+        else
+#endif
+        {
+            try { ok = SendMessageTimeout(h, msg, w, l, 0x0002 /*SMTO_ABORTIFHUNG*/, 32, out result) != IntPtr.Zero; }
+            catch { ok = false; }
+        }
+        if (ok)
+        {
+            if (explorerQueryFailing)
+            {
+                explorerQueryFailing = false;
+                explorerRecoveryLogs++;
+                Log("explorer: queries recovered");
+            }
+            return true;
+        }
+        result = IntPtr.Zero;
+        if (!explorerQueryFailing)
+        {
+            explorerQueryFailing = true;
+            explorerTimeoutLogs++;
+            Log("explorer: query timed out; will retry");
+        }
+        return false;
+    }
+    static IntPtr SendMessageCompat(IntPtr h, uint msg, IntPtr w, IntPtr l)
     {
         IntPtr result;
-        if (SendMessageTimeout(h, msg, w, l, 0x0002 /*SMTO_ABORTIFHUNG*/, 250, out result) == IntPtr.Zero)
-        {
-            explorerBlockedUntil = DateTime.Now.AddSeconds(10);
-            HoverWatcher.Log("explorer: SendMessage timeout/failure; quarantine and back off");
-            Quarantine();
-            return IntPtr.Zero;
-        }
+        TrySendMessage(h, msg, w, l, out result);
         return result;
     }
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
@@ -10981,12 +11471,16 @@ static class HoverWatcher
 #if MOVETEST
     public static bool TestExplorerTimeout()
     {
-        SendMessage(IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero);
-        return proc == IntPtr.Zero && remote == IntPtr.Zero && explorerBlockedUntil > DateTime.Now;
+        IntPtr result;
+        SendMessageOverrideForTest = delegate(IntPtr h, uint msg, IntPtr w, IntPtr l, out IntPtr value) { value = IntPtr.Zero; return false; };
+        bool timeoutRejected = !TrySendMessage(IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero, out result);
+        SendMessageOverrideForTest = delegate(IntPtr h, uint msg, IntPtr w, IntPtr l, out IntPtr value) { value = IntPtr.Zero; return true; };
+        bool zeroAccepted = TrySendMessage(IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero, out result) && result == IntPtr.Zero;
+        SendMessageOverrideForTest = null;
+        return timeoutRejected && zeroAccepted && !desktopHit.Valid && explorerWorker == null;
     }
     public static bool TestExplorerReuse()
     {
-        explorerBlockedUntil = DateTime.MinValue;
         using (var host = new Control())
         {
             host.CreateControl();   // deterministic in-process target, independent of desktop state
@@ -11049,12 +11543,10 @@ static class HoverWatcher
         SaveRemoteState();
         listView = IntPtr.Zero;
     }
-
     static void Attach(IntPtr lv)
     {
         // G155 (P2-30): remote LVITEMW/POINT layouts below are hard-coded 64-bit; refuse 32-bit Explorer hosts.
         if (!Environment.Is64BitOperatingSystem) return;
-        if (DateTime.Now < explorerBlockedUntil) return;
         if (lv == listView && proc != IntPtr.Zero && remote != IntPtr.Zero) return;
         uint pid;
         GetWindowThreadProcessId(lv, out pid);
@@ -11079,36 +11571,40 @@ static class HoverWatcher
         SaveRemoteState();
     }
 
-    // Name of the Desktop icon under screen point p, or null.
-    static string IconNameAt(IntPtr lv, Point p)
+    // Name of the Desktop icon under screen point p. completed=false means the query failed;
+    // a null name with completed=true is a valid empty hit.
+    static string IconNameAt(IntPtr lv, Point p, out bool completed)
     {
+        completed = false;
         Attach(lv);
         if (remote == IntPtr.Zero) return null;
         ScreenToClient(lv, ref p);
-        UIntPtr n;
         var hit = new byte[24];   // LVHITTESTINFO
         BitConverter.GetBytes(p.X).CopyTo(hit, 0);
         BitConverter.GetBytes(p.Y).CopyTo(hit, 4);
         if (!RemoteWrite(remote, hit)) { listView = IntPtr.Zero; return null; }
-        int index = (int)SendMessage(lv, 0x1012 /*LVM_HITTEST*/, IntPtr.Zero, remote);
-        if (index < 0) return null;
+        IntPtr answer;
+        if (!TrySendMessage(lv, 0x1012 /*LVM_HITTEST*/, IntPtr.Zero, remote, out answer)) return null;
+        int index = (int)answer;
         if (!RemoteRead(remote, hit)) return null;
-        uint flags = BitConverter.ToUInt32(hit, 8);
-        if ((flags & 0x0E) == 0) return null;   // not on the icon or its label
+        if (index < 0 || (BitConverter.ToUInt32(hit, 8) & 0x0E) == 0) { completed = true; return null; }
 
         var item = new byte[88];  // LVITEMW (64-bit layout): iSubItem @8, pszText @24, cchTextMax @32
         IntPtr text = remote + 512;
         BitConverter.GetBytes(text.ToInt64()).CopyTo(item, 24);
         BitConverter.GetBytes(260).CopyTo(item, 32);
         if (!RemoteWrite(remote + 128, item)) return null;
-        int len = (int)SendMessage(lv, 0x1073 /*LVM_GETITEMTEXTW*/, (IntPtr)index, remote + 128);
-        if (len <= 0 || len > 260) return null;
+        if (!TrySendMessage(lv, 0x1073 /*LVM_GETITEMTEXTW*/, (IntPtr)index, remote + 128, out answer)) return null;
+        int len = (int)answer;
+        if (len <= 0 || len > 260) { completed = true; return null; }
         var buf = new byte[Math.Min(len, 260) * 2];
         if (!RemoteRead(text, buf)) return null;
         int chars = 0;
         while (chars < buf.Length / 2 && BitConverter.ToUInt16(buf, chars * 2) != 0) chars++;
+        completed = true;
         return Encoding.Unicode.GetString(buf, 0, chars * 2);
     }
+    static string IconNameAt(IntPtr lv, Point p) { bool completed; return IconNameAt(lv, p, out completed); }
 
     const int DwellMs = 260; // deliberate hover: no flicker when the pointer merely crosses an icon
 
@@ -11152,15 +11648,14 @@ static class HoverWatcher
     // (no spring-open: a folder never opens while the mouse button is down)
 
     static IconHalo halo; static string haloFile;
-    static void ShowHalo(string file, string name)
+    static void ShowHalo(string file, string name, Rectangle bounds)
     {
         if (file == haloFile) return;
         foreach (Form f in Application.OpenForms) if (f is FolderForm) return;   // panel open: no halo
         HideHalo();
-        Rectangle r;
-        if (!IconRectByName(name, out r)) return;
+        if (bounds.IsEmpty) return;
         haloFile = file;
-        try { halo = new IconHalo(file, r); halo.Show(); } catch { halo = null; }
+        try { halo = new IconHalo(file, bounds); halo.Show(); } catch { halo = null; }
         RedrawItemRect(file);
     }
     static void HideHalo()
@@ -11215,7 +11710,6 @@ static class HoverWatcher
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
 
     public static bool Dragging;
-    static bool pressOnList;   // the press behind the current drag began on Explorer's icon list
     static string ClassOf(IntPtr h) { var sb = new StringBuilder(64); GetClassName(h, sb, 64); return sb.ToString(); }
 
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int idx);
@@ -11264,17 +11758,63 @@ static class HoverWatcher
     public static bool TestDropPointOccluded(Point p) { return DropPointOccluded(p); }
 #endif
 
-    // The basket icon at a screen point, or null over empty Desktop/another window.
-    public static string BasketAt(Point p)
+    // The basket icon at a screen point. Only the Explorer worker performs remote queries.
+    // done(target, onDesktop, completed) is always invoked exactly once, on the caller's UI
+    // context, even when the query throws or cannot be queued: direct drag-out completion must
+    // never be stranded waiting for a callback.
+    internal static void ResolveBasketAt(Control owner, Point p, Action<string, bool, bool> done)
     {
+        if (done == null) return;
+        SynchronizationContext ui = SynchronizationContext.Current;
+        bool queued = QueueExplorerWork(() =>
+        {
+            bool onDesktop = false, completed = false;
+            string file = null;
+            try
+            {
+                onDesktop = DesktopIconsAt(p) != IntPtr.Zero;
+                Rectangle bounds;
+                string name = null;
+                completed = !onDesktop || TryIconRectAt(p, out bounds, out name);
+                file = completed ? FolderFileFor(name) : null;
+            }
+            catch (Exception ex)
+            {
+                Log("explorer resolve: " + ex.GetType().Name);
+                completed = false;
+            }
+            PostResolve(owner, ui, done, file, onDesktop, completed);
+        });
+        if (!queued) PostResolve(owner, ui, done, null, false, false);
+    }
+    static void PostResolve(Control owner, SynchronizationContext ui, Action<string, bool, bool> done, string file, bool onDesktop, bool completed)
+    {
+        Action invoke = () =>
+        {
+            if (owner != null && owner.IsDisposed) return;
+            try { done(file, onDesktop, completed); } catch { }
+        };
         try
         {
-            if (DropPointOccluded(p)) return null;   // G154 (P1-15): never hit an icon hidden under a window
-            IntPtr dl = FindDesktopList();
-            if (dl == IntPtr.Zero) return null;
-            return FolderFileFor(IconNameAt(dl, p));
+            if (owner != null && !owner.IsDisposed && owner.IsHandleCreated)
+            {
+                owner.BeginInvoke(invoke);
+                return;
+            }
+            if (ui != null) { ui.Post(_ => invoke(), null); return; }
         }
-        catch { return null; }
+        catch
+        {
+            try { if (ui != null) { ui.Post(_ => invoke(), null); return; } } catch { }
+        }
+        // No UI channel available at all: complete here rather than leaving the caller blocked.
+        invoke();
+    }
+    public static string BasketAt(Point p)
+    {
+        lock (desktopHitSync)
+            if (desktopHit.Valid && desktopHit.Point == p) return desktopHit.Basket;
+        return CachedBasketAt(p);
     }
 
     // The pointer check runs 40 times a second; resting on one icon shouldn't mean checking the
@@ -11285,10 +11825,13 @@ static class HoverWatcher
     static string FolderFileFor(string name)
     {
         if (string.IsNullOrEmpty(name)) return null;
-        if (name == lastName && (DateTime.Now - lastLookup).TotalMilliseconds < 1000) return lastFile;
-        lastFile = LookUpFolderFile(name);
-        lastName = name; lastLookup = DateTime.Now;
-        return lastFile;
+        lock (desktopNameSync)
+        {
+            if (name == lastName && (DateTime.Now - lastLookup).TotalMilliseconds < 1000) return lastFile;
+            lastFile = ResolveDesktopDisplayName(name);
+            lastName = name; lastLookup = DateTime.Now;
+            return lastFile;
+        }
     }
 
     static string LookUpFolderFile(string name)
@@ -11326,13 +11869,13 @@ static class HoverWatcher
         sb.AppendLine("desktop icon list: " + lv);
         if (lv != IntPtr.Zero)
         {
-            int count = (int)SendMessage(lv, 0x1004 /*LVM_GETITEMCOUNT*/, IntPtr.Zero, IntPtr.Zero);
+            int count = (int)SendMessageCompat(lv,0x1004 /*LVM_GETITEMCOUNT*/, IntPtr.Zero, IntPtr.Zero);
             sb.AppendLine("icons: " + count);
             Attach(lv);
             for (int i = 0; i < count; i++)
             {
                 UIntPtr n;
-                SendMessage(lv, 0x1010 /*LVM_GETITEMPOSITION*/, (IntPtr)i, remote + 1024);
+                SendMessageCompat(lv,0x1010 /*LVM_GETITEMPOSITION*/, (IntPtr)i, remote + 1024);
                 var pos = new byte[8];
                 if (!RemoteRead(remote + 1024, pos)) continue;
                 var pt = new Point(BitConverter.ToInt32(pos, 0) + 20, BitConverter.ToInt32(pos, 4) + 15);
@@ -11359,83 +11902,31 @@ static class HoverWatcher
         }
         catch { }
     }
-    static List<string> dragFiles = new List<string>();
-    static string dragName;
-    static string ResolveDesktopDisplayName(string name)
+    static readonly object desktopNameSync = new object();
+    internal static string ResolveDesktopDisplayName(string name)
     {
-        if (string.IsNullOrEmpty(name)) return null;
+        if (string.IsNullOrEmpty(name) || name == "." || name == ".." || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return null;
         var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string dir in new[] { Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory) })
+        string bare = Path.GetFileNameWithoutExtension(name);
+        bool nameHasExtension = !string.Equals(name, bare, StringComparison.OrdinalIgnoreCase);
+        foreach (string dir in new[] { Mover.UserDesktopDir(), Mover.CommonDesktopDirForDedup() })
         {
-            if (string.IsNullOrEmpty(dir)) continue;
-            string full = Path.Combine(dir, name);
-            if (File.Exists(full) || Directory.Exists(full)) candidates.Add(full);
-            string lnk = full + ".lnk";
-            if (File.Exists(lnk)) candidates.Add(lnk);
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+            foreach (string path in Directory.GetFileSystemEntries(dir))
+            {
+                string fileName = Path.GetFileName(path);
+                string ext = Path.GetExtension(fileName);
+                bool hiddenShellExtension = ext.Equals(".lnk", StringComparison.OrdinalIgnoreCase) || ext.Equals(".url", StringComparison.OrdinalIgnoreCase) || ext.Equals(Installer.Ext, StringComparison.OrdinalIgnoreCase);
+                bool exact = string.Equals(fileName, name, StringComparison.OrdinalIgnoreCase);
+                bool hidden = hiddenShellExtension && string.Equals(Path.GetFileNameWithoutExtension(fileName), name, StringComparison.OrdinalIgnoreCase);
+                bool extensionless = !nameHasExtension && string.Equals(fileName, Path.GetFileNameWithoutExtension(fileName), StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(fileName, name, StringComparison.OrdinalIgnoreCase);
+                if (exact || hidden || extensionless) candidates.Add(path);
+            }
         }
-        // Ambiguous display names are refused, never resolved by directory enumeration order.
         return candidates.Count == 1 ? new List<string>(candidates)[0] : null;
     }
 
-    // What Explorer has selected on the Desktop right now = the payload of an in-flight drag.
-    static List<string> SelectedDesktopPaths()
-    {
-        var list = new List<string>();
-        try
-        {
-            IntPtr lv = FindDesktopList();
-            if (lv == IntPtr.Zero) return list;
-            Attach(lv);
-            if (remote == IntPtr.Zero) return list;
-            int sel = (int)SendMessage(lv, 0x1032 /*LVM_GETSELECTEDCOUNT*/, IntPtr.Zero, IntPtr.Zero);
-            int idx = -1;
-            for (int k = 0; k < sel && k < 64; k++)
-            {
-                if (DateTime.Now < explorerBlockedUntil) return new List<string>();   // never treat a partial selection as complete
-                idx = (int)SendMessage(lv, 0x100C /*LVM_GETNEXTITEM*/, (IntPtr)idx, (IntPtr)2 /*LVNI_SELECTED*/);
-                if (idx < 0) break;
-                string nm = IconNameOf(lv, idx);
-                if (string.IsNullOrEmpty(nm)) continue;
-                string resolved = ResolveDesktopDisplayName(nm);
-                if (resolved != null) list.Add(resolved);
-                else Log("pickup: ambiguous or missing desktop name skipped " + nm);
-            }
-        }
-        catch (Exception ex) { Log("pickup: scan error " + ex.Message); }
-        return list;
-    }
-    // Release over a basket icon: run the same pipeline a shell drop would have run.
-    static void TrySelectionDrop(Point pt)
-    {
-        try
-        {
-            var payload = new List<string>(dragFiles);
-            if (payload.Count == 0 && !string.IsNullOrEmpty(dragName))
-            {
-                string resolved = ResolveDesktopDisplayName(dragName);
-                if (resolved != null) payload.Add(resolved);
-                else Log("pickup: ambiguous or missing drag name skipped " + dragName);
-            }
-            dragFiles = new List<string>(); dragName = null;
-            if (DropPointOccluded(pt)) { Log("pickup: release over a covering window; drop skipped at " + pt); return; }
-            string[] baskets = Directory.GetFiles(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "*.appfolder");
-            Log("pickup: release n=" + payload.Count + " at " + pt + " baskets=" + baskets.Length);
-            if (payload.Count == 0) return;
-            foreach (string b in baskets)
-            {
-                Rectangle r;
-                if (!IconRectByName(Path.GetFileNameWithoutExtension(b), out r)) continue;
-                if (!r.Contains(pt)) continue;
-                Log("pickup: drop onto " + Path.GetFileName(b));
-                var args = new List<string>();
-                args.Add(ArgQ.Quote(b));
-                foreach (string f in payload) args.Add(ArgQ.Quote(f));
-                Process.Start(new ProcessStartInfo(Application.ExecutablePath, string.Join(" ", args)) { UseShellExecute = false });
-                return;
-            }
-        }
-        catch (Exception ex) { Log("pickup: error " + ex.Message); }
-    }
     static IntPtr FindDesktopList()
     {
         foreach (string cls in new[] { "Progman", "WorkerW" })
@@ -11458,12 +11949,11 @@ static class HoverWatcher
     static bool ItemRect(IntPtr lv, int index, int portion, out Rectangle rect)
     {
         rect = Rectangle.Empty;
-        UIntPtr n;
-        IntPtr rc = remote + 1024;
+        IntPtr rc = remote + 1024, answer;
         var want = new byte[16];
         BitConverter.GetBytes(portion).CopyTo(want, 0);   // the RECT's left member says which portion
         if (!RemoteWrite(rc, want)) return false;
-        if (SendMessage(lv, 0x100E /*LVM_GETITEMRECT*/, (IntPtr)index, rc) == IntPtr.Zero) return false;
+        if (!TrySendMessage(lv, 0x100E /*LVM_GETITEMRECT*/, (IntPtr)index, rc, out answer) || answer == IntPtr.Zero) return false;
         var r = new byte[16];
         if (!RemoteRead(rc, r)) return false;
         Point tl = new Point(BitConverter.ToInt32(r, 0), BitConverter.ToInt32(r, 4));
@@ -11474,30 +11964,37 @@ static class HoverWatcher
     }
 
     // The picture rectangle of the Desktop icon under screen point p, and its name.
-    public static bool IconRectAt(Point p, out Rectangle rect, out string name)
+    static bool TryIconRectAt(Point p, out Rectangle rect, out string name)
     {
         rect = Rectangle.Empty; name = null;
         try
         {
             IntPtr lv = DesktopIconsAt(p);
-            if (lv == IntPtr.Zero) return false;
+            if (lv == IntPtr.Zero) return true;   // valid empty hit
             Attach(lv);
             if (remote == IntPtr.Zero) return false;
             Point c = p;
             ScreenToClient(lv, ref c);
-            UIntPtr n;
             var hit = new byte[24];   // LVHITTESTINFO
             BitConverter.GetBytes(c.X).CopyTo(hit, 0);
             BitConverter.GetBytes(c.Y).CopyTo(hit, 4);
             if (!RemoteWrite(remote, hit)) { listView = IntPtr.Zero; return false; }
-            int index = (int)SendMessage(lv, 0x1012 /*LVM_HITTEST*/, IntPtr.Zero, remote);
-            if (index < 0) return false;
-            if (!RemoteRead(remote, hit)) return false;
-            if ((BitConverter.ToUInt32(hit, 8) & 0x0E) == 0) return false;   // not on the icon or its label
-            name = IconNameAt(lv, p);
+            IntPtr answer;
+            if (!TrySendMessage(lv, 0x1012 /*LVM_HITTEST*/, IntPtr.Zero, remote, out answer) || !RemoteRead(remote, hit)) return false;
+            int index = (int)answer;
+            if (index < 0 || (BitConverter.ToUInt32(hit, 8) & 0x0E) == 0) return true;
+            bool completed;
+            name = IconNameAt(lv, p, out completed);
+            if (!completed) { name = null; return false; }
+            if (string.IsNullOrEmpty(name)) return true;
             return ItemRect(lv, index, 1, out rect);
         }
         catch { return false; }
+    }
+    public static bool IconRectAt(Point p, out Rectangle rect, out string name)
+    {
+        bool completed = TryIconRectAt(p, out rect, out name);
+        return completed && !string.IsNullOrEmpty(name) && !rect.IsEmpty;
     }
 
     // The picture rectangle of the Desktop icon with this name (null when there is none).
@@ -11509,46 +12006,58 @@ static class HoverWatcher
             try
             {
                 IntPtr lv = FindDesktopList(); if (lv == IntPtr.Zero) return;
-                Rectangle r; if (!IconRectByName(Path.GetFileNameWithoutExtension(file), out r)) return;
+                Rectangle r; if (!CachedBasketRect(file, out r)) return;
                 var rr = new RECT { L = r.X - 6, T = r.Y - 6, R = r.Right + 6, B = r.Bottom + 46 };
                 RedrawWindowRect(lv, ref rr, IntPtr.Zero, 0x0001 | 0x0100 | 0x0004);
             }
             catch { }
         }
-        public static bool IconRectByName(string name, out Rectangle rect)
+        public static bool CachedBasketRect(string file, out Rectangle rect)
     {
-        rect = Rectangle.Empty;
+        lock (basketGeometrySync) return basketGeometry.TryGetValue(file, out rect);
+    }
+    public static List<KeyValuePair<string, Rectangle>> CachedBasketRects()
+    {
+        lock (basketGeometrySync) return basketGeometry.ToList();
+    }
+    public static bool IconRectByName(string name, out Rectangle rect)
+    {
+        bool completed;
+        return TryIconRectByName(name, out rect, out completed) && completed;
+    }
+    static bool TryIconRectByName(string name, out Rectangle rect, out bool completed)
+    {
+        rect = Rectangle.Empty; completed = false;
         try
         {
-            if (string.IsNullOrEmpty(name)) return false;
+            if (string.IsNullOrEmpty(name)) { completed = true; return false; }
             IntPtr lv = FindDesktopList();
             if (lv == IntPtr.Zero) return false;
             Attach(lv);
             if (remote == IntPtr.Zero) return false;
-            int count = (int)SendMessage(lv, 0x1004 /*LVM_GETITEMCOUNT*/, IntPtr.Zero, IntPtr.Zero);
+            IntPtr answer;
+            if (!TrySendMessage(lv, 0x1004 /*LVM_GETITEMCOUNT*/, IntPtr.Zero, IntPtr.Zero, out answer)) return false;
+            int count = (int)answer;
             for (int i = 0; i < count; i++)
             {
-                if (DateTime.Now < explorerBlockedUntil) return false;   // fail the whole enumeration after one timeout
-                UIntPtr n;
-                SendMessage(lv, 0x1010 /*LVM_GETITEMPOSITION*/, (IntPtr)i, remote + 1024);
-                var pos = new byte[8];
-                if (!RemoteRead(remote + 1024, pos)) continue;
-                var pt = new Point(BitConverter.ToInt32(pos, 0) + 20, BitConverter.ToInt32(pos, 4) + 15);
-                ClientToScreen(lv, ref pt);
-                if (!string.Equals(IconNameOf(lv, i), name, StringComparison.OrdinalIgnoreCase)) continue;
-                return ItemRect(lv, i, 1, out rect);
+                bool itemCompleted;
+                string itemName = IconNameOf(lv, i, out itemCompleted);
+                if (!itemCompleted) return false;
+                if (!string.Equals(itemName, name, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!ItemRect(lv, i, 1, out rect)) return false;
+                completed = true; return true;
             }
-            return false;
+            completed = true; return false;
         }
         catch { return false; }
     }
 
     // Text of Desktop icon number index (no hit test, so it also works for icons that are off screen).
-    static string IconNameOf(IntPtr lv, int index)
+    static string IconNameOf(IntPtr lv, int index, out bool completed)
     {
+        completed = false;
         Attach(lv);
         if (remote == IntPtr.Zero) return null;
-        UIntPtr n;
         var item = new byte[88];   // LVITEMW (64-bit layout): pszText @24, cchTextMax @32
         IntPtr text = remote + 512;
         BitConverter.GetBytes(0x00000001).CopyTo(item, 0);   // mask = LVIF_TEXT
@@ -11556,14 +12065,18 @@ static class HoverWatcher
         BitConverter.GetBytes(text.ToInt64()).CopyTo(item, 24);
         BitConverter.GetBytes(260).CopyTo(item, 32);
         if (!RemoteWrite(remote + 128, item)) return null;
-        int len = (int)SendMessage(lv, 0x1073 /*LVM_GETITEMTEXTW*/, (IntPtr)index, remote + 128);
-        if (len <= 0 || len > 260) return null;
+        IntPtr answer;
+        if (!TrySendMessage(lv, 0x1073 /*LVM_GETITEMTEXTW*/, (IntPtr)index, remote + 128, out answer)) return null;
+        int len = (int)answer;
+        if (len <= 0 || len > 260) { completed = true; return null; }
         var buf = new byte[Math.Min(len, 260) * 2];
         if (!RemoteRead(text, buf)) return null;
         int chars = 0;
         while (chars < buf.Length / 2 && BitConverter.ToUInt16(buf, chars * 2) != 0) chars++;
+        completed = true;
         return Encoding.Unicode.GetString(buf, 0, chars * 2);
     }
+    static string IconNameOf(IntPtr lv, int index) { bool completed; return IconNameOf(lv, index, out completed); }
 
     // Self-test (--recttest out.txt): the picture rectangle of every Desktop icon, both ways.
     public static void RectProbe(string outFile)
@@ -11574,12 +12087,12 @@ static class HoverWatcher
         if (lv != IntPtr.Zero)
         {
             Attach(lv);
-            int count = (int)SendMessage(lv, 0x1004 /*LVM_GETITEMCOUNT*/, IntPtr.Zero, IntPtr.Zero);
+            int count = (int)SendMessageCompat(lv,0x1004 /*LVM_GETITEMCOUNT*/, IntPtr.Zero, IntPtr.Zero);
             sb.AppendLine("icons: " + count);
             for (int i = 0; i < count; i++)
             {
                 UIntPtr n;
-                SendMessage(lv, 0x1010 /*LVM_GETITEMPOSITION*/, (IntPtr)i, remote + 1024);
+                SendMessageCompat(lv,0x1010 /*LVM_GETITEMPOSITION*/, (IntPtr)i, remote + 1024);
                 var pos = new byte[8];
                 if (!RemoteRead(remote + 1024, pos)) continue;
                 var pt = new Point(BitConverter.ToInt32(pos, 0) + 20, BitConverter.ToInt32(pos, 4) + 15);
@@ -11863,6 +12376,18 @@ static class HoverWatcher
         }
     }
 
+    static bool StillInstalled()
+    {
+        try
+        {
+            // The installed helper stops when the app is uninstalled (COM registration or exe gone).
+            // A helper started from an upgrade/test path only checks that its own folder exists.
+            if (Installer.RunningInstalled) return Installer.IsInstalled;
+            return Directory.Exists(Path.GetDirectoryName(Application.ExecutablePath));
+        }
+        catch { return true; }
+    }
+
     public static void Run()
     {
         bool created;
@@ -11871,7 +12396,7 @@ static class HoverWatcher
             if (!created) return;
             Log("hover helper started (pid " + Process.GetCurrentProcess().Id + ")");
             var dropFeedback = new DropFeedbackWindow();
-            Application.ApplicationExit += (s, e) => { dropFeedback.Shutdown(); Quarantine(); Log("hover helper stopped"); };
+            Application.ApplicationExit += (s, e) => { StopExplorerWorker(); dropFeedback.Shutdown(); Quarantine(); Log("hover helper stopped"); };
             AppDomain.CurrentDomain.UnhandledException += (s, e) => Log("hover helper crashed: " + e.ExceptionObject);
             // a problem in one folder window must never take the hover helper down (but note it down)
             Application.ThreadException += (s, e) => Log("error: " + e.Exception);
@@ -11893,26 +12418,48 @@ static class HoverWatcher
             var updates = new System.Windows.Forms.Timer { Interval = 30 * 1000 };
             updates.Tick += (s, e) => { updates.Interval = 6 * 60 * 60 * 1000; Updater.BackgroundCheck(updateUi); };
             updates.Start();
-            string candidate = null, opened = null;
-            DateTime since = DateTime.MinValue;
+            string candidate = null;
             int idleChecks = 0;
             // Dragging never opens a folder: a window popping up over the Desktop gets in the way of
             // what you're doing. What is dropped on a folder's icon is taken in by the drop handler
             // (which plays the animation instead), and "hold" keeps the folder from opening right after.
             bool wasDown = false, dragging = false;
             Point pressAt = Point.Empty;
-            string pressedOn = null, hold = null;
+            string hold = null;
             Application.AddMessageFilter(new InteractionFilter());
             // Hands memory back to Windows while no folder is open (it comes back in a blink on the
             // next open), so the helper sits light in Task Manager all day.
             var absorb = new System.Windows.Forms.Timer { Interval = 15000 };
             absorb.Tick += (s, e) => { QueueAbsorbScan(); FolderForm.SweepFailedIcons(); };
             absorb.Start();
+            var deskWatchers = new List<FileSystemWatcher>();
+            var watcherContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+            // A basket icon changed on disk: refresh its stamps/geometry after a short debounce.
+            // The 10 s periodic scan is the fallback; a change never restarts the 10 s wait.
+            var deskRefresh = new System.Windows.Forms.Timer { Interval = 10000 };
+            deskRefresh.Tick += (s, e) => { deskRefresh.Stop(); deskRefresh.Interval = 10000; FolderForm.CheckBasketStamps(); QueueBasketGeometryRefresh(); };
+            Action queueDeskRefresh = () => { try { deskRefresh.Stop(); deskRefresh.Interval = 600; deskRefresh.Start(); } catch { } };
+            foreach (string root in new[] { Mover.UserDesktopDir(), Mover.CommonDesktopDirForDedup() })
+            {
+                try
+                {
+                    if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) continue;
+                    var watcher = new FileSystemWatcher(root, "*" + Installer.Ext) { IncludeSubdirectories = false, NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime };
+                    FileSystemEventHandler changed = (s, e) => watcherContext.Post(_ => queueDeskRefresh(), null);
+                    RenamedEventHandler renamed = (s, e) => watcherContext.Post(_ => queueDeskRefresh(), null);
+                    watcher.Created += changed; watcher.Deleted += changed; watcher.Changed += changed; watcher.Renamed += renamed;
+                    watcher.EnableRaisingEvents = true; deskWatchers.Add(watcher);
+                }
+                catch { }
+            }
+            deskRefresh.Stop(); deskRefresh.Start();
+            QueueBasketGeometryRefresh();   // warm the cached icon rects before the first drag
+            Application.ApplicationExit += (s, e) => { deskRefresh.Dispose(); foreach (var watcher in deskWatchers) watcher.Dispose(); };
 
             Point lastP = new Point(int.MinValue, 0);
             bool lastRight = false;
             Native.HighResClock();
-            var timer = new System.Windows.Forms.Timer { Interval = 16 };
+            var timer = new System.Windows.Forms.Timer { Interval = 50 };
             timer.Tick += (s, e) =>
             {
                 if (FolderForm.PanelDragging)
@@ -11924,61 +12471,45 @@ static class HoverWatcher
                     dragging = false; Dragging = false; candidate = null;
                     return;
                 }
-                if (idleChecks % 60 == 0) FolderForm.CheckBasketStamps();
-                if (++idleChecks % 80 == 0 && !Installer.IsInstalled) { Log("not installed any more: stopping"); Application.Exit(); return; }
+                if (++idleChecks % 80 == 0 && !StillInstalled()) { Log("not installed any more: stopping"); Application.Exit(); return; }
             Point p = Cursor.Position;
                 Point previousP = lastP;
             bool left = GetAsyncKeyState(0x01) < 0, right = GetAsyncKeyState(0x02) < 0;
-                // Nothing moved and no button changed: the answer can't have changed either, so don't
-                // ask Explorer again.
-                bool same = p == lastP && left == wasDown && right == lastRight && !left && candidate == null;
+                var hit = LatestDesktopHit;
+                bool hitCurrent = hit.Valid && hit.Point == p;
+                // Nothing moved, no button changed, and the async hit for this point has already
+                // settled: the answer can't change, so don't ask Explorer again. While a query is
+                // still in flight (hitCurrent false) keep ticking so its result is picked up.
+                bool same = p == lastP && left == wasDown && right == lastRight && !left && hitCurrent;
                 lastP = p; lastRight = right;
                 if (same) return;
-                IntPtr lv = right ? IntPtr.Zero : DesktopIconsAt(p);
+                if (!right) RequestDesktopHit(p);
+                hit = LatestDesktopHit;
+                hitCurrent = hit.Valid && hit.Point == p;
+                timer.Interval = left || dragging || wasDown || !hitCurrent ? 16 : 50;
 
                 bool released = !left && wasDown;
                 if (left && !wasDown)
                 {
                     // Start the drag guard from the button itself, before any WindowFromPoint call:
                     // Explorer can put its drag-image window between the pointer and the Desktop.
-                    pressAt = p; dragging = false; pressedOn = null;
-                    Log("pointer: down at " + p);
-                    dragFiles = new List<string>();
-                    dragName = null;
-                    // Only a press that starts on Explorer's icon list is a Desktop drag: a press
-                    // inside one of our own panels must never move the Desktop selection.
-                    IntPtr dl0 = DesktopIconsAt(p);
-                    pressOnList = dl0 != IntPtr.Zero;
-                    if (pressOnList)
-                    {
-                        dragFiles = SelectedDesktopPaths();
-                        try { dragName = IconNameAt(dl0, p); } catch { }
-                    }
+                    pressAt = p; dragging = false;
+                    // The registered COM DropTarget owns the actual payload and transaction.
+                    // Do not synchronously enumerate Explorer's selection on a button-down.
                 }
                 wasDown = left;
                 if (left && !dragging)
                 {
                     var d = SystemInformation.DragSize;
+                    timer.Interval = 16;
+                    QueueBasketGeometryRefresh();
                     dragging = Math.Abs(p.X - pressAt.X) > d.Width || Math.Abs(p.Y - pressAt.Y) > d.Height;
-                    if (dragging) Log("pointer: dragging; hover is locked");
-                    if (dragging && pressOnList && dragFiles.Count == 0) dragFiles = SelectedDesktopPaths();
-                    if (dragging) Log("pickup: " + dragFiles.Count + " selected, pressIcon=" + (dragName ?? "-"));
-                    if (dragging && idleChecks % 12 == 0)
-                    {
-                        IntPtr uw = WindowFromPoint(p);
-                        Log("dragunder: " + ClassOf(uw) + " hwnd=" + uw + " at " + p);
-                    }
                     DropSpots.Show();
                     Dragging = dragging;
                 }
                 if (left)
                 {
                     if (dragging) DropSpots.EnsureTop();
-                    if (dragging && idleChecks % 12 == 0)
-                    {
-                        IntPtr uw = WindowFromPoint(p);
-                        Log("dragunder: " + ClassOf(uw) + " hwnd=" + uw + " at " + p);
-                    }
                     candidate = null; HideHalo(); return;   // no window while a drag (or a click) is in progress
                 }
                 if (released && dragging)
@@ -11986,28 +12517,26 @@ static class HoverWatcher
                     // Do not consult WindowFromPoint here: it may still return Explorer's drag
                     // image. Keep this basket closed until the pointer leaves its icon.
                     hold = "__just_dropped__";
-                    Log("pointer: released after a drag; hover stays locked until the pointer moves on");
                     DropSpots.Hide();
                     dragging = false; Dragging = false;
-                    if (pressOnList) TrySelectionDrop(p);
-                    pressOnList = false;
+                    // Exactly one production drop pipeline: the registered Shell COM handler.
+                    // Starting Application.ExecutablePath here would double-move the payload.
                 }
                 if (hold == "__just_dropped__")
                 {
-                    IntPtr dl = FindDesktopList();
-                    string under = null;
-                    if (dl != IntPtr.Zero) try { under = FolderFileFor(IconNameAt(dl, p)); } catch { }
+                    if (!hitCurrent) return;
+                    string under = hit.Basket;
                     if (under != null) hold = under;
                     else if (p == previousP && previousP != Point.Empty) { candidate = null; HideHalo(); return; }
                     else hold = null;
                     if (hold != null) { candidate = null; HideHalo(); return; }
                 }
 
-                if (lv == IntPtr.Zero || !Enabled) { candidate = null; opened = null; hold = null; HideHalo(); return; }
-                string name = null;
-                try { name = IconNameAt(lv, p); } catch { }
-                string file = FolderFileFor(name);
-                if (file == null) { candidate = null; opened = null; hold = null; HideHalo(); return; }
+                if (!hitCurrent) { candidate = null; return; }   // busy/unknown: keep the last valid visual until this point completes
+                if (hit.Basket == null || !Enabled) { candidate = null; hold = null; HideHalo(); return; }
+                string name = hit.Name;
+                string file = hit.Basket;
+                if (file == null) { candidate = null; hold = null; HideHalo(); return; }
                 // A real drag was already handled above, before the Desktop hit test.
                 if (hold != null)
                 {
@@ -12016,7 +12545,7 @@ static class HoverWatcher
                 }
                 // MacDock dock style: hovering only previews (a soft magnified halo over the desktop
                 // icon). The basket itself opens on a double-click, like any desktop shortcut.
-                ShowHalo(file, name);
+                ShowHalo(file, name, hit.Bounds);
             };
             EraseDesktop();
             timer.Start();
@@ -15943,6 +16472,27 @@ static class Program
     static extern IntPtr G158LocalFree(IntPtr hMem);
 #endif
 
+#if MOVETEST
+    static void WriteProbeShortcut(string path, string target, string arguments)
+    {
+        Type t = Type.GetTypeFromProgID("WScript.Shell");
+        object sh = Activator.CreateInstance(t), lnk = null;
+        try
+        {
+            lnk = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, sh, new object[] { path });
+            Type lt = lnk.GetType();
+            lt.InvokeMember("TargetPath", BindingFlags.SetProperty, null, lnk, new object[] { target });
+            lt.InvokeMember("Arguments", BindingFlags.SetProperty, null, lnk, new object[] { arguments ?? "" });
+            lt.InvokeMember("Save", BindingFlags.InvokeMethod, null, lnk, null);
+        }
+        finally
+        {
+            if (lnk != null) try { Marshal.FinalReleaseComObject(lnk); } catch { }
+            if (sh != null) try { Marshal.FinalReleaseComObject(sh); } catch { }
+        }
+    }
+#endif
+
     [STAThread]
     static void Main(string[] args)
     {
@@ -15971,6 +16521,19 @@ static class Program
             Array.Copy(args, forwarded, fixtureRoots);
             Array.Copy(args, fixtureRoots + 4, forwarded, fixtureRoots, args.Length - fixtureRoots - 4);
             args = forwarded;
+        }
+#endif
+#if MOVETEST
+        // Test-only filesystem redirection, appended by the isolated COM harness. It is parsed
+        // before normal drop arguments and never requires the production DLL to know fixtures.
+        int fixtureSuffix = Array.IndexOf(args, "--drop-fixture-roots");
+        if (fixtureSuffix >= 0 && fixtureSuffix + 3 < args.Length)
+        {
+            FolderForm.TestUseDesktopStorage(Path.GetFullPath(args[fixtureSuffix + 1]),
+                Path.GetFullPath(args[fixtureSuffix + 2]), Path.GetFullPath(args[fixtureSuffix + 3]));
+            var forwardedSuffix = new string[fixtureSuffix];
+            Array.Copy(args, forwardedSuffix, fixtureSuffix);
+            args = forwardedSuffix;
         }
 #endif
         string arg = args.Length > 0 ? args[0].Trim('"') : "";
@@ -17266,6 +17829,248 @@ static class Program
             File.WriteAllText(args[1], "timeout_handled=" + HoverWatcher.TestExplorerTimeout() + "\r\n", Encoding.UTF8);
             return;
         }
+#if MOVETEST
+        if (arg == "--desktopnameprobe" && args.Length > 3)
+        {
+            string user = Path.GetFullPath(args[1]), common = Path.GetFullPath(args[2]);
+            Mover.UserDesktopOverrideForTest = user; Mover.CommonDesktopOverrideForTest = common;
+            try
+            {
+                Directory.CreateDirectory(user); Directory.CreateDirectory(common);
+                string app = Path.Combine(user, "Agent.appfolder");
+                string link = Path.Combine(user, "Web.lnk");
+                File.WriteAllText(app, "fixture"); File.WriteAllText(link, "fixture");
+                string url = Path.Combine(user, "Site.url"); File.WriteAllText(url, "[InternetShortcut]\r\nURL=https://example.test/\r\n");
+                string tool = Path.Combine(user, "Agent.txt"); File.WriteAllText(tool, "not a shell-hidden sibling");
+                string duplicate = Path.Combine(common, "Both.appfolder"); File.WriteAllText(duplicate, "fixture");
+                string duplicateUser = Path.Combine(user, "Both.appfolder"); File.WriteAllText(duplicateUser, "fixture");
+                string explicitCase = Path.Combine(user, "UPPER.appfolder"); File.WriteAllText(explicitCase, "fixture");
+                string plain = Path.Combine(user, "Plain"); File.WriteAllText(plain, "fixture");
+                var sb = new StringBuilder();
+                sb.AppendLine("appfolder=" + (HoverWatcher.ResolveDesktopDisplayName("Agent") == app));
+                sb.AppendLine("appfolder_extension=" + (HoverWatcher.ResolveDesktopDisplayName("Agent.appfolder") == app));
+                sb.AppendLine("lnk=" + (HoverWatcher.ResolveDesktopDisplayName("Web") == link));
+                sb.AppendLine("url_hidden=" + (HoverWatcher.ResolveDesktopDisplayName("Site") == url));
+                sb.AppendLine("case_extension=" + (HoverWatcher.ResolveDesktopDisplayName("upper.APPFOLDER") == explicitCase));
+                sb.AppendLine("both_rejected=" + (HoverWatcher.ResolveDesktopDisplayName("Both") == null));
+                sb.AppendLine("txt_not_hidden=" + (HoverWatcher.ResolveDesktopDisplayName("Agent") == app));
+                sb.AppendLine("ordinary_extensionless=" + (HoverWatcher.ResolveDesktopDisplayName("Plain") == plain));
+                sb.AppendLine("traversal_rejected=" + (HoverWatcher.ResolveDesktopDisplayName("..\\Agent") == null));
+                sb.AppendLine("agent_result=" + (HoverWatcher.ResolveDesktopDisplayName("Agent") ?? "<null>"));
+                sb.AppendLine("web_result=" + (HoverWatcher.ResolveDesktopDisplayName("Web") ?? "<null>"));
+                sb.AppendLine("plain_result=" + (HoverWatcher.ResolveDesktopDisplayName("Plain") ?? "<null>"));
+                File.WriteAllText(args[3], sb.ToString(), Encoding.UTF8);
+            }
+            finally { Mover.UserDesktopOverrideForTest = null; Mover.CommonDesktopOverrideForTest = null; }
+            return;
+        }
+        if (arg == "--explorerrecoveryprobe" && args.Length > 1)
+        {
+            bool timeout = HoverWatcher.TestExplorerTimeout();
+            HoverWatcher.SendMessageOverrideForTest = delegate(IntPtr h, uint msg, IntPtr w, IntPtr l, out IntPtr value) { value = new IntPtr(7); return true; };
+            IntPtr recovered;
+            bool immediate = HoverWatcher.TestSendMessage(IntPtr.Zero, 0, out recovered) && recovered.ToInt32() == 7;
+            // Log transitions: repeated failures stay one line, recovery is logged, and a later
+            // failure after recovery is logged again.
+            HoverWatcher.ResetExplorerQueryLogForTest();
+            HoverWatcher.SendMessageOverrideForTest = delegate(IntPtr h, uint msg, IntPtr w, IntPtr l, out IntPtr value) { value = IntPtr.Zero; return false; };
+            HoverWatcher.TestSendMessage(IntPtr.Zero, 0, out recovered);
+            HoverWatcher.TestSendMessage(IntPtr.Zero, 0, out recovered);
+            int timeoutsWhileDown = HoverWatcher.ExplorerTimeoutLogsForTest;
+            HoverWatcher.SendMessageOverrideForTest = delegate(IntPtr h, uint msg, IntPtr w, IntPtr l, out IntPtr value) { value = new IntPtr(7); return true; };
+            HoverWatcher.TestSendMessage(IntPtr.Zero, 0, out recovered);
+            int recoveriesFirst = HoverWatcher.ExplorerRecoveryLogsForTest;
+            HoverWatcher.SendMessageOverrideForTest = delegate(IntPtr h, uint msg, IntPtr w, IntPtr l, out IntPtr value) { value = IntPtr.Zero; return false; };
+            HoverWatcher.TestSendMessage(IntPtr.Zero, 0, out recovered);
+            int timeoutsAfterRecovery = HoverWatcher.ExplorerTimeoutLogsForTest;
+            HoverWatcher.SendMessageOverrideForTest = delegate(IntPtr h, uint msg, IntPtr w, IntPtr l, out IntPtr value) { value = new IntPtr(7); return true; };
+            HoverWatcher.TestSendMessage(IntPtr.Zero, 0, out recovered);
+            int recoveriesSecond = HoverWatcher.ExplorerRecoveryLogsForTest;
+            HoverWatcher.SendMessageOverrideForTest = null;
+            File.WriteAllText(args[1], "timeout_and_zero=" + timeout + "\r\nimmediate_recovery=" + immediate + "\r\nno_global_block=" + immediate + "\r\n"
+                + "timeout_log_deduped=" + (timeoutsWhileDown == 1) + "\r\n"
+                + "recovery_logged=" + (recoveriesFirst == 1) + "\r\n"
+                + "timeout_logged_after_recovery=" + (timeoutsAfterRecovery == 2) + "\r\n"
+                + "recovery_logged_again=" + (recoveriesSecond == 2) + "\r\n", Encoding.UTF8);
+            return;
+        }
+        if (arg == "--explorerqueueprobe" && args.Length > 1)
+        {
+            var sb = new StringBuilder();
+            HoverWatcher.ResetDesktopHitForTest();
+            // 1) Queue drains every item, well past the old 16-item drop threshold.
+            int ran = 0; const int total = 40;
+            for (int i = 0; i < total; i++) HoverWatcher.QueueExplorerWorkForTest(() => Interlocked.Increment(ref ran));
+            var clock = Stopwatch.StartNew();
+            while (Volatile.Read(ref ran) < total && clock.ElapsedMilliseconds < 5000) Thread.Sleep(5);
+            bool drained = ran == total;
+            // 2) A throwing item never blocks the work queued after it.
+            bool afterThrow = false;
+            HoverWatcher.QueueExplorerWorkForTest(() => { throw new InvalidOperationException("probe"); });
+            HoverWatcher.QueueExplorerWorkForTest(() => { afterThrow = true; });
+            clock.Restart();
+            while (!Volatile.Read(ref afterThrow) && clock.ElapsedMilliseconds < 5000) Thread.Sleep(5);
+            // 3) ResolveBasketAt always calls back, even after queue saturation and a fault.
+            int callbacks = 0; bool completedFlag = false;
+            using (var host = new Control())
+            {
+                host.CreateControl();
+                HoverWatcher.ResolveBasketAt(host, new Point(5, 5), (file, onDesktop, completed) => { callbacks++; completedFlag = completed; });
+                clock.Restart();
+                while (callbacks == 0 && clock.ElapsedMilliseconds < 8000) { Application.DoEvents(); Thread.Sleep(5); }
+            }
+            // 4) A failed hit query releases hitQueryQueued so the next pointer move is served.
+            HoverWatcher.HitQueryFaultForTest = () => { throw new InvalidOperationException("hit probe"); };
+            HoverWatcher.RequestDesktopHitForTest(new Point(11, 12));
+            clock.Restart();
+            while (HoverWatcher.LatestDesktopHit.Sequence < 1 && clock.ElapsedMilliseconds < 5000) Thread.Sleep(5);
+            bool faultPublished = HoverWatcher.LatestDesktopHit.Sequence >= 1 && !HoverWatcher.LatestDesktopHit.Valid;
+            HoverWatcher.RequestDesktopHitForTest(new Point(13, 14));
+            clock.Restart();
+            while (HoverWatcher.LatestDesktopHit.Sequence < 2 && clock.ElapsedMilliseconds < 8000) Thread.Sleep(5);
+            bool retried = HoverWatcher.LatestDesktopHit.Sequence >= 2 && HoverWatcher.LatestDesktopHit.Point == new Point(13, 14);
+            sb.AppendLine("queue_drained=" + drained + " ran=" + ran);
+            sb.AppendLine("after_throw=" + afterThrow);
+            sb.AppendLine("resolve_callback=" + (callbacks == 1) + " completed=" + completedFlag);
+            sb.AppendLine("fault_published=" + faultPublished);
+            sb.AppendLine("hit_retried_after_fault=" + retried);
+            File.WriteAllText(args[1], sb.ToString(), Encoding.UTF8);
+            return;
+        }
+        if (arg == "--absorbretryprobe" && args.Length > 1)
+        {
+            string root = Path.Combine(Path.GetTempPath(), "PrysmAbsorbRetry-" + Guid.NewGuid().ToString("N"));
+            string desktop = Path.Combine(root, "desktop"), storage = Path.Combine(root, "storage"), common = Path.Combine(root, "public"), backup = Path.Combine(root, "backup");
+            try
+            {
+                Directory.CreateDirectory(desktop); Directory.CreateDirectory(storage); Directory.CreateDirectory(common); Directory.CreateDirectory(backup);
+                string stored = Path.Combine(storage, "After.lnk");
+                string desktopLink = Path.Combine(desktop, "After.lnk");
+                WriteProbeShortcut(stored, @"C:\Windows\System32\notepad.exe", "");
+                WriteProbeShortcut(desktopLink, @"C:\Windows\System32\notepad.exe", "");
+                File.WriteAllText(Path.Combine(common, "fixture.appfolder"), "\r\n#APPFOLDER-CONFIG\r\ntitle=Fixture\r\nitem=" + stored + "|After\r\n", new UTF8Encoding(false));
+                FolderForm.TestUseDesktopStorage(desktop, storage, common);
+                FolderForm.TestUseDedupBackup(backup);
+                FolderForm.ResetAbsorbScanCacheForTest();
+                FolderForm.AbsorbFullScansForTest = 0; FolderForm.AbsorbCacheSkipsForTest = 0;
+                Mover.FailDesktopDeleteForTest = true;
+                FolderForm.TestAbsorbFixture();   // fails at delete: inputs unchanged
+                bool firstFailed = File.Exists(desktopLink) && FolderForm.AbsorbFullScansForTest == 1;
+                FolderForm.TestAbsorbFixture();   // must retry despite the unchanged signature
+                bool retried = FolderForm.AbsorbFullScansForTest == 2;
+                bool folded = !File.Exists(desktopLink) && File.Exists(stored);
+                FolderForm.TestAbsorbFixture();   // inputs changed: rescans once and caches that state
+                FolderForm.TestAbsorbFixture();   // now unchanged: cache skip
+                bool cached = FolderForm.AbsorbFullScansForTest == 3 && FolderForm.AbsorbCacheSkipsForTest == 1;
+                File.WriteAllText(args[1], "first_failure_observed=" + firstFailed + "\r\nretried_after_failure=" + retried + "\r\nfolded_on_retry=" + folded + "\r\ncached_after_success=" + cached + "\r\n"
+                    + "full_scans=" + FolderForm.AbsorbFullScansForTest + "\r\ncache_skips=" + FolderForm.AbsorbCacheSkipsForTest + "\r\n", Encoding.UTF8);
+            }
+            finally
+            {
+                Mover.FailDesktopDeleteForTest = false;
+                FolderForm.TestUseDesktopStorage(null, null, null);
+                FolderForm.TestUseDedupBackup(null);
+                FolderForm.ResetAbsorbScanCacheForTest();
+                try { Directory.Delete(root, true); } catch { }
+            }
+            return;
+        }
+        if (arg == "--openatprobe" && args.Length > 2)
+        {
+            using (var f = new FolderForm("openat-probe", Path.GetFullPath(args[1])))
+            {
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                Point start = new Point(wa.Left + 40, wa.Top + 40);
+                f.OpenAt = start;
+                f.ShowInTaskbar = false;
+                f.Show();
+                // Let the open slide animation settle on its target position.
+                var settle = Stopwatch.StartNew();
+                Point lastLoc = Point.Empty; int stable = 0;
+                while (settle.ElapsedMilliseconds < 2000 && stable < 6)
+                {
+                    Application.DoEvents(); Thread.Sleep(15);
+                    if (f.Location == lastLoc) stable++; else { stable = 0; lastLoc = f.Location; }
+                }
+                int margin = Math.Min((int)Math.Round(8 * f.S), Math.Max(0, wa.Width / 8));
+                int ex = Math.Max(wa.Left + margin, Math.Min(start.X, wa.Right - f.Width - margin));
+                int ey = Math.Max(wa.Top + margin, Math.Min(start.Y, wa.Bottom - f.Height - margin));
+                bool applied = f.Location == new Point(ex, ey);
+                bool cleared = f.OpenAt == null;
+                int loX = wa.Left + margin, hiX = Math.Max(loX, wa.Right - f.Width - margin);
+                int loY = wa.Top + margin, hiY = Math.Max(loY, wa.Bottom - f.Height - margin);
+                Point moved = new Point(loX + (hiX - loX) / 2, loY + (hiY - loY) / 2);
+                if (moved == f.Location) moved = new Point(hiX, hiY);
+                if (moved == f.Location) moved = new Point(loX, loY);
+                f.Location = moved;
+                f.TestRebuild();
+                bool stayed = f.Location == moved;
+                f.TestRebuild();
+                bool stayedAgain = f.Location == moved;
+                File.WriteAllText(args[2], "openat_applied=" + applied + "\r\nopenat_cleared=" + cleared + "\r\nstayed_after_rebuild=" + stayed + "\r\nstayed_after_second=" + stayedAgain + "\r\n"
+                    + "moved_to=" + moved + " final=" + f.Location + " expected=" + new Point(ex, ey) + " scale=" + f.S + "\r\n", Encoding.UTF8);
+            }
+            return;
+        }
+        if (arg == "--menufontprobe" && args.Length > 2)
+        {
+            using (var f = new FolderForm("menufont-probe", Path.GetFullPath(args[1])))
+            {
+                var sb = new StringBuilder();
+                foreach (float scale in new[] { 1f, 1.5f, 2f })
+                {
+                    f.S = scale;
+                    using (var menu = new PrismMenu(f))
+                    {
+                        menu.Add("Example", '\uE713', null);
+                        menu.Measure();
+                        var icon = menu.TestIconFont();
+                        float expectedIcon = 10.5f * scale, expectedText = 9.5f * scale;
+                        sb.AppendLine("scale=" + scale.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)
+                            + " icon_pt=" + icon.Size.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)
+                            + " expected_icon=" + expectedIcon.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)
+                            + " icon_match=" + (Math.Abs(icon.Size - expectedIcon) < 0.05f)
+                            + " text_match=" + (Math.Abs(menu.Font.Size - expectedText) < 0.05f)
+                            + " row_px=" + menu.PromoRow(0).Height);
+                    }
+                }
+                File.WriteAllText(args[2], sb.ToString(), Encoding.UTF8);
+            }
+            return;
+        }
+        if (arg == "--explorersnapshotprobe" && args.Length > 1)
+        {
+            string oldUser = Mover.UserDesktopOverrideForTest, oldCommon = Mover.CommonDesktopOverrideForTest;
+            string fixtureDir = Path.Combine(Path.GetTempPath(), "PrysmSnapshot-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(fixtureDir);
+            string fixture = Path.Combine(fixtureDir, "fixture.appfolder");
+            File.WriteAllText(fixture, "fixture");
+            Mover.UserDesktopOverrideForTest = fixtureDir; Mover.CommonDesktopOverrideForTest = Path.Combine(fixtureDir, "public");
+            try
+            {
+            HoverWatcher.ResetDesktopHitForTest();
+            HoverWatcher.PublishDesktopHit(1, new Point(10, 20), true, "Agent", new Rectangle(1, 2, 48, 48), fixture);
+            HoverWatcher.PublishDesktopHit(2, new Point(10, 20), false, null, Rectangle.Empty, null);
+            var failed = HoverWatcher.LatestDesktopHit;
+            bool kept = !failed.Valid && failed.Name == "Agent" && failed.Basket == fixture && failed.Bounds.Width == 48;
+            HoverWatcher.PublishDesktopHit(1, new Point(30, 30), true, "stale", Rectangle.Empty, fixture + ".stale");
+            bool staleRejected = HoverWatcher.LatestDesktopHit.Sequence == 2 && HoverWatcher.LatestDesktopHit.Name == "Agent";
+            HoverWatcher.PublishDesktopHit(3, new Point(30, 30), true, null, Rectangle.Empty, null);
+            var empty = HoverWatcher.LatestDesktopHit;
+            bool validEmpty = empty.Valid && empty.Sequence == 3 && empty.Basket == null;
+            HoverWatcher.PublishDesktopHit(4, new Point(10, 20), true, "Agent", new Rectangle(1, 2, 48, 48), fixture);
+            bool recovered = HoverWatcher.LatestDesktopHit.Valid && HoverWatcher.LatestDesktopHit.Basket == fixture;
+            File.WriteAllText(args[1], "failure_keeps_valid_hit=" + kept + "\r\nstale_rejected=" + staleRejected + "\r\nvalid_empty=" + validEmpty + "\r\nrecovered=" + recovered + "\r\n", Encoding.UTF8);
+            }
+            finally
+            {
+                Mover.UserDesktopOverrideForTest = oldUser; Mover.CommonDesktopOverrideForTest = oldCommon;
+                HoverWatcher.ResetDesktopHitForTest();
+                try { Directory.Delete(fixtureDir, true); } catch { }
+            }
+            return;
+        }
+#endif
         if (arg == "--mutexprobe" && args.Length > 1)
         {
             string longId = "file:" + new string('x', 5000);
@@ -17500,15 +18305,46 @@ static class Program
 
                     a.DpiRebuildsForTest = 0; b.DpiRebuildsForTest = 0;
                     var suggested = Rectangle.FromLTRB(1920, 100, 2400, 500);
+                    Rectangle wa = Screen.FromRectangle(suggested).WorkingArea;
                     a.TestDpiChanged(144, suggested);
                     bool wmTargetOnly = a.DpiRebuildsForTest == 1 && b.DpiRebuildsForTest == 0;
                     bool wmScale = Math.Abs(a.S - 1.5f) < 0.001f;
                     bool wmPeerUnchanged = Math.Abs(b.S - 1.75f) < 0.001f;
-                    bool wmRect = a.DpiRectForTest == suggested;
+                    // Layout must come from the real monitor work area, never from the 480x400
+                    // suggested window rectangle (which would collapse it to one visible row).
+                    int p28 = (int)Math.Round(28 * 1.5f), p36 = (int)Math.Round(36 * 1.5f), p76 = (int)Math.Round(76 * 1.5f);
+                    int p84 = (int)Math.Round(84 * 1.5f), p88 = (int)Math.Round(88 * 1.5f), p48 = (int)Math.Round(48 * 1.5f), p92 = (int)Math.Round(92 * 1.5f);
+                    int expTileW = Math.Max(p36, Math.Min(p76, wa.Width - p28));
+                    int expCols = Math.Max(1, Math.Min(8, (wa.Width - p28) / Math.Max(1, expTileW)));
+                    int expTileH = Math.Max(p48, Math.Min(p92, wa.Height - p84));
+                    int expRows = Math.Max(1, Math.Min(3, (wa.Height - p88) / Math.Max(1, expTileH)));
+                    bool wmLayoutArea = a.LayoutWorkAreaForTest == wa;
+                    bool wmColsReal = a.ColsForTest == expCols;
+                    bool wmRowsReal = a.VisibleRowsForTest == expRows;
+                    bool wmNotShrunk = a.VisibleRowsForTest == expRows && a.VisibleRowsForTest >= Math.Min(expRows, 2);
+                    int margin = Math.Min((int)Math.Round(8 * 1.5f), Math.Max(0, wa.Width / 8));
+                    int expX = Math.Max(wa.Left + margin, Math.Min(suggested.Left, wa.Right - a.Width - margin));
+                    int expY = Math.Max(wa.Top + margin, Math.Min(suggested.Top, wa.Bottom - a.Height - margin));
+                    bool wmPositionClamped = a.Location == new Point(expX, expY);
+                    bool wmInArea = wa.Contains(a.Bounds);
                     string wmLtrb = a.DpiRectForTest.Left + "," + a.DpiRectForTest.Top + "," + a.DpiRectForTest.Right + "," + a.DpiRectForTest.Bottom;
                     string wmFinalLtrb = a.Bounds.Left + "," + a.Bounds.Top + "," + a.Bounds.Right + "," + a.Bounds.Bottom;
+
+                    // A suggested position inside the real work area is adopted, and the layout still
+                    // follows the real work area after the next DPI change.
+                    var suggestedInside = new Rectangle(wa.Left + 20, wa.Top + 20, 480, 400);
+                    a.TestDpiChanged(120, suggestedInside);
+                    int m2 = Math.Min((int)Math.Round(8 * 1.25f), Math.Max(0, wa.Width / 8));
+                    int exp2X = Math.Max(wa.Left + m2, Math.Min(suggestedInside.Left, wa.Right - a.Width - m2));
+                    int exp2Y = Math.Max(wa.Top + m2, Math.Min(suggestedInside.Top, wa.Bottom - a.Height - m2));
+                    bool wmPositionAdopted = a.Location == new Point(exp2X, exp2Y);
+                    int tH125 = Math.Max((int)Math.Round(48 * 1.25f), Math.Min((int)Math.Round(92 * 1.25f), wa.Height - (int)Math.Round(84 * 1.25f)));
+                    int expRows125 = Math.Max(1, Math.Min(3, (wa.Height - (int)Math.Round(88 * 1.25f)) / Math.Max(1, tH125)));
+                    bool wmRowsStillReal = a.VisibleRowsForTest == expRows125;
+                    bool wmInsideInArea = wa.Contains(a.Bounds);
+                    string wmInsideLtrb = a.Bounds.Left + "," + a.Bounds.Top + "," + a.Bounds.Right + "," + a.Bounds.Bottom;
                     bool globalStable = Math.Abs(FolderForm.GlobalS - 1.125f) < 0.001f;
-                    bool scaleOf = Math.Abs(FolderForm.ScaleOf(a) - 1.5f) < 0.001f
+                    bool scaleOf = Math.Abs(FolderForm.ScaleOf(a) - 1.25f) < 0.001f
                         && Math.Abs(FolderForm.ScaleOf(b) - 1.75f) < 0.001f
                         && Math.Abs(FolderForm.ScaleOf(null) - 1.125f) < 0.001f;
                     string result = "initial_global=" + initialGlobal + "\r\n"
@@ -17518,9 +18354,18 @@ static class Program
                         + "wm_target_only=" + wmTargetOnly + "\r\n"
                         + "wm_scale=" + wmScale + "\r\n"
                         + "wm_peer_unchanged=" + wmPeerUnchanged + "\r\n"
-                        + "wm_rect=" + wmRect + "\r\n"
+                        + "wm_layout_area=" + wmLayoutArea + "\r\n"
+                        + "wm_cols_real=" + wmColsReal + " cols=" + a.ColsForTest + " expected=" + expCols + "\r\n"
+                        + "wm_rows_real=" + wmRowsReal + " rows=" + a.VisibleRowsForTest + " expected=" + expRows + "\r\n"
+                        + "wm_not_shrunk=" + wmNotShrunk + "\r\n"
+                        + "wm_position_clamped=" + wmPositionClamped + "\r\n"
+                        + "wm_in_area=" + wmInArea + "\r\n"
+                        + "wm_position_adopted=" + wmPositionAdopted + "\r\n"
+                        + "wm_rows_still_real=" + wmRowsStillReal + "\r\n"
+                        + "wm_inside_in_area=" + wmInsideInArea + "\r\n"
                         + "wm_ltrb=" + wmLtrb + "\r\n"
                         + "wm_final_ltrb=" + wmFinalLtrb + "\r\n"
+                        + "wm_inside_ltrb=" + wmInsideLtrb + "\r\n"
                         + "global_stable=" + globalStable + "\r\n"
                         + "scale_of=" + scaleOf + "\r\n";
                     File.WriteAllText(args[2], result, Encoding.UTF8);
@@ -18222,14 +19067,17 @@ static class Program
                         try
                         {
                             Rectangle basketRect;
-                            if (HoverWatcher.IconRectByName(Path.GetFileNameWithoutExtension(filePath), out basketRect))
+                            if (HoverWatcher.CachedBasketRect(filePath, out basketRect))
                                 fxTargetPoint = new Point(basketRect.Left + basketRect.Width / 2, basketRect.Top + basketRect.Height / 2);
                             // A live helper can render during the child's cold start. Only its
                             // acknowledged operation suppresses the child's fallback feedback.
-                            if (helperOwns || requestedOpId == null || !HoverWatcher.NotifyDropFeedback(
+                            if (!helperOwns && (requestedOpId == null || !HoverWatcher.NotifyDropFeedback(
                                 HoverWatcher.RegisterWindowMessage("PrysmFolder.DropFeedback.Begin"),
-                                IntPtr.Zero, IntPtr.Zero))
+                                IntPtr.Zero, IntPtr.Zero)))
                                 feedback = new FolderForm.DropFeedback(fxStart, fxTargetPoint, filePath, dropped);
+#if MOVETEST
+                            else FallbackFeedbackSuppressedForTest++;
+#endif
 #if MOVETEST
                             HoverWatcher.Log("drop: feedback requested ms=" + mainStarted.ElapsedMilliseconds);
 #endif
@@ -18280,6 +19128,9 @@ static class Program
         }
     }
 
+#if MOVETEST
+    static int FallbackFeedbackSuppressedForTest;
+#endif
     // Test helper: draws a folder window into a PNG without showing it on screen.
     static void Snapshot(string folderFile, string outPng)
     {
@@ -18356,14 +19207,12 @@ static class DropSpots
         try
         {
             HoverWatcher.Log("dropspots: show begin");
-            foreach (var f in Directory.GetFiles(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "*.appfolder"))
+            foreach (var pair in HoverWatcher.CachedBasketRects())
             {
-                Rectangle r;
-                if (!HoverWatcher.IconRectByName(Path.GetFileNameWithoutExtension(f), out r)) { HoverWatcher.Log("dropspots: no rect " + Path.GetFileName(f)); continue; }
-                var s = new DropSpot(f, r);
+                var s = new DropSpot(pair.Key, pair.Value);
                 spots.Add(s);
                 s.Show();
-                HoverWatcher.Log("dropspots: show " + Path.GetFileName(f) + " at " + r);
+                HoverWatcher.Log("dropspots: show " + Path.GetFileName(pair.Key) + " at " + pair.Value);
             }
         }
         catch (Exception ex) { HoverWatcher.Log("dropspots: show failed " + ex.Message); }

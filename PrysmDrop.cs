@@ -77,6 +77,7 @@ public class BasketDropTarget : IDropTarget, IPersistFile
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string name);
     [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
     internal static string DropFeedbackOpIdForTest = string.Empty;
+    internal static string DropFeedbackWindowNameForTest = string.Empty;
     internal static string DropFeedbackOverrideForTest = string.Empty;
     internal static bool DropFeedbackDeliveredForTest;
     internal static readonly IntPtr FeedbackAccepted = new IntPtr(0x50525953);
@@ -87,7 +88,7 @@ public class BasketDropTarget : IDropTarget, IPersistFile
         {
             string mode = DropFeedbackOverrideForTest;
             if (mode == "unavailable") return false;
-            IntPtr hwnd = FindWindow(null, "PrysmFolder.DropFeedback");
+            IntPtr hwnd = FindWindow(null, string.IsNullOrEmpty(DropFeedbackWindowNameForTest) ? "PrysmFolder.DropFeedback" : DropFeedbackWindowNameForTest);
             if (hwnd == IntPtr.Zero) return false;
             uint msg = RegisterWindowMessage(message);
             if (msg == 0) return false;
@@ -568,6 +569,13 @@ public class BasketDropTarget : IDropTarget, IPersistFile
         finally { try { CloseHandle(h); } catch { } }
     }
 
+    internal static Action<string, string, int, Process> ChildStartObserverForTest;
+    static Process StartChildProcess(string exe, string arguments)
+    {
+        return Process.Start(new ProcessStartInfo("\"" + exe + "\"", arguments)
+        { UseShellExecute = false, WindowStyle = ProcessWindowStyle.Hidden });
+    }
+
     static ChildRunResult RunChild(string exe, string arguments, int timeoutMs, int batch, string opId)
     {
         Process child = null;
@@ -576,8 +584,9 @@ public class BasketDropTarget : IDropTarget, IPersistFile
         bool exitConfirmed = false;
         try
         {
-            child = Process.Start(new ProcessStartInfo("\"" + exe + "\"", arguments)   // G128/COM1: quote exe for install paths with spaces
-            { UseShellExecute = false, WindowStyle = ProcessWindowStyle.Hidden });
+            child = StartChildProcess(exe, arguments);   // G128/COM1: quote exe for install paths with spaces
+            var observer = ChildStartObserverForTest;
+            if (observer != null) observer(exe, arguments, batch, child);
             if (child == null) { Log("comdrop: start returned null batch=" + batch); return ChildRunResult.Failed; }
             started = true;
             try { pid = child.Id; } catch { }
@@ -1072,9 +1081,11 @@ public class BasketDropTarget : IDropTarget, IPersistFile
                 asyncDropQueue.Enqueue(request);
                 asyncDropOutstanding++;
                 Monitor.PulseAll(asyncDropSync);
-                DropFeedbackDeliveredForTest = NotifyFeedback("PrysmFolder.DropFeedback.Begin", opId);
-                return true;
             }
+            // Do not hold the queue lock across a cross-process window message. Acceptance is
+            // durable and the worker owns the transaction; visual feedback never owns file moves.
+            DropFeedbackDeliveredForTest = NotifyFeedback("PrysmFolder.DropFeedback.Begin", opId);
+            return true;
         }
         catch (Exception ex)
         {

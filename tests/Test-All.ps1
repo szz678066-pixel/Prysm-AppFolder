@@ -30,7 +30,7 @@ try {
         if ($Name -eq 'config' -and ($text -notmatch '(?m)^unchanged=True\r?$' -or $text -notmatch '(?m)^saveFailed=False\r?$')) { $script:failed.Add('config changed unexpectedly') }
         if ($Name -eq 'savecommitted' -and ($text -notmatch '(?m)^outcome=Committed\r?$' -or $text -notmatch '(?m)^readable=True\r?$')) { $script:failed.Add('savecommitted did not commit') }
         if ($Name -eq 'replaceintact' -and ($text -notmatch '(?m)^target_exists=True\r?$' -or $text -notmatch '(?m)^config_readable=True\r?$' -or $text -match '(?m)_residue=[1-9]')) { $script:failed.Add('replaceintact left invalid state') }
-        if ($Name -eq 'explorerbackoff' -and $text -notmatch '(?m)blocked=True') { $script:failed.Add('explorer backoff not blocked') }
+        if ($Name -eq 'explorerbackoff' -and ($text -notmatch '(?m)immediate_recovery=True' -or $text -notmatch '(?m)no_global_block=True')) { $script:failed.Add('explorer did not recover immediately') }
     }
 
     $basket = Join-Path $work 'Empty.appfolder'
@@ -51,9 +51,18 @@ try {
     Invoke-Probe 'replaceintact' @('--replaceintactprobe', $basket)
     Invoke-Probe 'timerclock' @('--timerclockprobe')
     Invoke-Probe 'timercontext' @('--timercontextprobe')
-    Invoke-Probe 'explorerbackoff' @('--explorerbackoffprobe')
+    Invoke-Probe 'explorerbackoff' @('--explorerrecoveryprobe')
+    Invoke-Probe 'explorersnapshot' @('--explorersnapshotprobe')
     Invoke-Probe 'explorerreuse' @('--explorerreuseprobe')
+    Invoke-Probe 'explorerqueue' @('--explorerqueueprobe')
+    $nameUser = Join-Path $work 'name-user'; $nameCommon = Join-Path $work 'name-common'
+    Invoke-Probe 'desktopname' @('--desktopnameprobe', $nameUser, $nameCommon)
+    Invoke-Probe 'absorbretry' @('--absorbretryprobe')
     Invoke-Probe 'dpirect' @('--dpirectprobe')
+    Invoke-Probe 'dpiindependent' @('--dpiindependentprobe', $basket)
+    Invoke-Probe 'layout' @('--layoutprobe', $basket)
+    Invoke-Probe 'menufont' @('--menufontprobe', $basket)
+    Invoke-Probe 'openat' @('--openatprobe', $basket)
     Invoke-Probe 'renderbudget' @('--renderbudgetprobe')
     Invoke-Probe 'themesync' @('--themesyncprobe', $basket)
     Invoke-Probe 'firstframe' @('--firstframeprobe', $basket)
