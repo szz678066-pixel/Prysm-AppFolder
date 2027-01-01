@@ -1890,7 +1890,7 @@ static class Settings
 static class Updater
 {
     public const string Repo = "Peteboii/Prysm-Folder";
-    public static readonly Version Current = new Version(1, 0, 9);
+    public static readonly Version Current = new Version(1, 0, 10);
     public static string CurrentText { get { return Current.ToString(3); } }
 
     public class Release { public Version Version; public string ExeUrl; }
@@ -2978,9 +2978,7 @@ class CloseButton : Control
         if (Gear)
         {
             // Windows 11's own settings glyph (Segoe Fluent Icons; MDL2 Assets on older systems)
-            float scale = FolderForm.ScaleOf(this);
-            if (gearFont == null || Math.Abs(gearFont.Size - 9.5f * scale) > 0.1f)
-                gearFont = Theme.IconFont(9.5f, scale);
+            if (gearFont == null) gearFont = Theme.IconFont(9.5f);
             FolderForm.TextCentered(g, "", gearFont, GearRect(), hover ? Theme.Fg : Theme.Fg2);
         }
     }
@@ -3302,7 +3300,7 @@ class FolderForm : Form, IGlassHost, IDecoHost
 
     public static float GlobalS = 1f;   // compatibility scale for static rendering and other window types
     public float S = GlobalS;           // this folder's scale; only its own DPI notification changes it
-    Font UiFont(float size, FontStyle style = FontStyle.Regular, bool display = false) { return Theme.UiFont(size, style, display, S); }
+    Font UiFont(float size, FontStyle style = FontStyle.Regular, bool display = false) { return Theme.UiFont(size, style, display); }
 
     public static float ScaleOf(Control c)
     {
@@ -9619,9 +9617,9 @@ class SettingsCard : Form, IGlassHost, IFolderChild, IDecoHost
     {
         this.folder = folder;
         this.setLook = setLook;
-        titleFont = Theme.UiFont(11f, FontStyle.Regular, true, folder.S);
-        font = Theme.UiFont(9.5f, FontStyle.Regular, false, folder.S);
-        small = Theme.UiFont(8.5f, FontStyle.Regular, false, folder.S);
+        titleFont = Theme.UiFont(11f, FontStyle.Regular, true);
+        font = Theme.UiFont(9.5f);
+        small = Theme.UiFont(8.5f);
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
@@ -9981,7 +9979,7 @@ abstract class PrismPopup : Form, IGlassHost, IFolderChild, IDecoHost
         KeyPreview = true;
         BackColor = Theme.Bg;
         ForeColor = Theme.Fg;
-        Font = Theme.UiFont(9.5f, FontStyle.Regular, false, folder == null ? FolderForm.GlobalS : folder.S);
+        Font = Theme.UiFont(9.5f);
         TransparencyKey = Theme.Key;
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
     }
@@ -10111,12 +10109,9 @@ class PrismMenu : PrismPopup
     Font iconFont;          // this menu's glyph font, sized for its own window's DPI
 
     public PrismMenu(FolderForm folder) : base(folder, 12) { Cursor = Cursors.Hand; }
-    float IconScale { get { return folder == null ? FolderForm.GlobalS : folder.S; } }
     Font EnsureIconFont()
     {
-        float scale = IconScale;
-        if (iconFont == null || Math.Abs(iconFont.Size - 10.5f * scale) > 0.1f)
-            iconFont = Theme.IconFont(10.5f, scale);
+        if (iconFont == null) iconFont = Theme.IconFont(10.5f);
         return iconFont;
     }
     public Font TestIconFont() { return EnsureIconFont(); }
@@ -10232,15 +10227,15 @@ class PromptCard : PrismPopup
     public PromptCard(FolderForm folder, string caption, string label, string value) : base(folder, 16)
     {
         this.caption = caption; this.label = label;
-        titleFont = Theme.UiFont(11f, FontStyle.Regular, true, folder.S);
-        small = Theme.UiFont(8.5f, FontStyle.Regular, false, folder.S);
+        titleFont = Theme.UiFont(11f, FontStyle.Regular, true);
+        small = Theme.UiFont(8.5f);
         ClientSize = new Size(Px(340), Px(170));
         int pad = Px(16);
         field = new Rectangle(pad, Px(66), ClientSize.Width - 2 * pad, Px(34));
         box.BorderStyle = BorderStyle.None;
         box.BackColor = Theme.Ink08;
         box.ForeColor = Theme.Fg;
-        box.Font = Theme.UiFont(10f, FontStyle.Regular, false, folder.S);
+        box.Font = Theme.UiFont(10f);
         box.Text = value;
         box.SetBounds(field.X + Px(10), field.Y + (field.Height - box.PreferredHeight) / 2, field.Width - Px(20), box.PreferredHeight);
         Controls.Add(box);
@@ -18025,7 +18020,7 @@ static class Program
                         menu.Add("Example", '\uE713', null);
                         menu.Measure();
                         var icon = menu.TestIconFont();
-                        float expectedIcon = 10.5f * scale, expectedText = 9.5f * scale;
+                        float expectedIcon = 10.5f, expectedText = 9.5f;
                         sb.AppendLine("scale=" + scale.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)
                             + " icon_pt=" + icon.Size.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)
                             + " expected_icon=" + expectedIcon.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)
