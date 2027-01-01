@@ -1890,7 +1890,7 @@ static class Settings
 static class Updater
 {
     public const string Repo = "Peteboii/Prysm-Folder";
-    public static readonly Version Current = new Version(1, 0, 12);
+    public static readonly Version Current = new Version(1, 0, 13);
     public static string CurrentText { get { return Current.ToString(3); } }
 
     public class Release { public Version Version; public string ExeUrl; }
@@ -11736,6 +11736,27 @@ static class HoverWatcher
 
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
     [DllImport("kernel32.dll")] static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr min, IntPtr max);
+    // Called only after a quiet stretch with no basket/menu open: releases dead objects and
+    // returns unused pages to Windows so the background helper does not sit at 60-70 MB.
+    static void TrimWorkingSet()
+    {
+        try
+        {
+            using (var proc = Process.GetCurrentProcess())
+            {
+                long before = proc.WorkingSet64;
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                SetProcessWorkingSetSize(proc.Handle, new IntPtr(-1), new IntPtr(-1));
+                proc.Refresh();
+                long after = proc.WorkingSet64;
+                if (before - after > 4 * 1024 * 1024)
+                    Log("idle trim: working set " + (before / 1048576) + " -> " + (after / 1048576) + " MB");
+            }
+        }
+        catch { }
+    }
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder sb, int max);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
@@ -12489,6 +12510,10 @@ static class HoverWatcher
 
             Point lastP = new Point(int.MinValue, 0);
             bool lastRight = false;
+            Point lastInputP = new Point(int.MinValue, 0);
+            bool lastInputLeft = false, lastInputRight = false;
+            var idleClock = Stopwatch.StartNew();
+            bool trimmedSinceIdle = false;
             Native.HighResClock();
             var timer = new System.Windows.Forms.Timer { Interval = 25 };
             timer.Tick += (s, e) =>
@@ -12499,13 +12524,28 @@ static class HoverWatcher
                     // would run file I/O and Explorer queries in the middle of the drag loop.
                     Point q = Cursor.Position; lastP = q;
                     wasDown = GetAsyncKeyState(0x01) < 0; lastRight = GetAsyncKeyState(0x02) < 0;
+                    lastInputP = q; lastInputLeft = wasDown; lastInputRight = lastRight;
                     dragging = false; Dragging = false; candidate = null;
+                    idleClock.Restart(); trimmedSinceIdle = false;
                     return;
                 }
                 if (++idleChecks % 80 == 0 && !StillInstalled()) { Log("not installed any more: stopping"); Application.Exit(); return; }
             Point p = Cursor.Position;
                 Point previousP = lastP;
             bool left = GetAsyncKeyState(0x01) < 0, right = GetAsyncKeyState(0x02) < 0;
+                bool inputChanged = p != lastInputP || left != lastInputLeft || right != lastInputRight;
+                if (inputChanged) { lastInputP = p; lastInputLeft = left; lastInputRight = right; idleClock.Restart(); trimmedSinceIdle = false; }
+                // Independent of whether the Explorer hit query has settled: once the pointer and
+                // buttons have been still for a few seconds and no basket/menu is open, release
+                // dead objects and unused pages.
+                if (!inputChanged && !trimmedSinceIdle && idleClock.ElapsedMilliseconds >= 6000)
+                {
+                    bool anyOpen = false;
+                    foreach (Form f in Application.OpenForms)
+                        if (f.Visible && !(f is IconHalo) && !(f is DockForm)) { anyOpen = true; break; }
+                    if (anyOpen) idleClock.Restart();
+                    else { trimmedSinceIdle = true; TrimWorkingSet(); }
+                }
                 var hit = LatestDesktopHit;
                 bool hitCurrent = hit.Valid && hit.Point == p;
                 // Nothing moved, no button changed, and the async hit for this point has already
