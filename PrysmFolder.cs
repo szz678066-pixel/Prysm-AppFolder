@@ -1890,7 +1890,7 @@ static class Settings
 static class Updater
 {
     public const string Repo = "Peteboii/Prysm-Folder";
-    public static readonly Version Current = new Version(1, 0, 13);
+    public static readonly Version Current = new Version(1, 0, 14);
     public static string CurrentText { get { return Current.ToString(3); } }
 
     public class Release { public Version Version; public string ExeUrl; }
@@ -5642,6 +5642,10 @@ class FolderForm : Form, IGlassHost, IDecoHost
         {
             FolderForm.IconDelayForTest = 0;
             items.Clear(); Rebuild(); UpdateVirtualTiles(true);
+            // Drain any preview-rewrite callback queued by the constructor/Rebuild before forcing
+            // readback failures, so an unrelated async Save cannot race this retry scenario.
+            for (int i = 0; i < 30; i++) { Application.DoEvents(); Thread.Sleep(2); }
+            previewDirty = false;
             FailReadbackForTest = true;
             savePrompted = true; // reviewer scenario: prompt already shown this cycle must not block retry
             Save();

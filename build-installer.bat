@@ -7,7 +7,7 @@ set "VER=%~1"
 if "%VER%"=="" (
   for /f "tokens=*" %%a in ('powershell -NoProfile -Command "$m = Select-String -Path 'PrysmFolder.cs' -Pattern 'new Version\((\d+),\s*(\d+),\s*(\d+)\)' | Select-Object -First 1; if ($m) { ($m.Matches[0].Groups[1].Value) + '.' + ($m.Matches[0].Groups[2].Value) + '.' + ($m.Matches[0].Groups[3].Value) }"') do set "VER=%%a"
 )
-if "%VER%"=="" set "VER=1.0.13"
+if "%VER%"=="" set "VER=1.0.14"
 
 set "FW=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319"
 if not exist "%FW%\csc.exe" set "FW=%WINDIR%\Microsoft.NET\Framework\v4.0.30319"

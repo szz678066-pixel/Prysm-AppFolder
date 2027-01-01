@@ -156,7 +156,7 @@ internal static class InstallerProgram
     static int Main(string[] args)
     {
         string targetDir = DefaultTargetDir;
-        bool createShortcut = true;
+        bool createShortcut = false;
         bool registerCom = true;
         bool silent = false;
 
